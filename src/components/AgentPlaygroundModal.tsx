@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Bot,
   Play,
@@ -67,6 +67,14 @@ export function AgentPlaygroundModal({
   const [mintingKey, setMintingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     if (agent) {
       setCapability(agent.target_capability || 'orders.refund');
@@ -81,6 +89,15 @@ export function AgentPlaygroundModal({
     }
   }, [agent?.agent_id]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !agent) return null;
 
   const liveOrigin =
@@ -94,14 +111,14 @@ export function AgentPlaygroundModal({
     setKeyError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/agents/${agent.agent_id}/keys`, {
+      const res = await fetcher(`/api/v1/agents/${encodeURIComponent(agent.agent_id)}/keys`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ name: `${agent.name} Live Integration Key` }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setKeyError(data.detail || data.error || 'Failed to generate key');
       } else {
@@ -199,7 +216,16 @@ export function AgentPlaygroundModal({
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data || (!res.ok && !data.decision && !data.status)) {
+        setExecutionResult({
+          decision: 'BLOCK',
+          status: 'BLOCK',
+          reason: data?.detail || data?.error || `HTTP ${res.status}: Action Gate returned invalid payload`,
+          rule_violation: 'FAIL_CLOSED_GATE_ERROR',
+        });
+        return;
+      }
       setExecutionResult(data);
 
       // Dual Firestore persistence
@@ -218,7 +244,7 @@ export function AgentPlaygroundModal({
       setExecutionResult({
         decision: 'BLOCK',
         status: 'BLOCK',
-        reason: `Network/Client evaluation error: ${err.message || 'Unknown error'}`,
+        reason: `Network/Client evaluation error: ${err?.message || 'Unknown error'}`,
         rule_violation: 'FAIL_CLOSED_TRANSPORT_ERROR',
       });
     } finally {
@@ -226,10 +252,17 @@ export function AgentPlaygroundModal({
     }
   };
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedTab(id);
-    setTimeout(() => setCopiedTab(null), 2000);
+  const copyToClipboard = async (text: string, id: string) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setCopiedTab(id);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedTab(null), 2000);
+      }
+    } catch {
+      // Clipboard access denied or unavailable
+    }
   };
 
   const pythonSnippet = `# CCK Python Guard Integration for ${agent.name}
@@ -350,7 +383,7 @@ export async function guardAgentAction(capability: string, target: string, param
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                مختبر الفحص الحي والربط البرمجي | Interactive Verification Playground & SDK Code Generator
+                Interactive Action Gate Verification Playground &amp; SDK Code Generator
               </p>
             </div>
           </div>
@@ -365,7 +398,7 @@ export async function guardAgentAction(capability: string, target: string, param
               }`}
             >
               <Play className="w-3.5 h-3.5" />
-              <span>مختبر الاختبار الحي (Live Tester)</span>
+              <span>Live Tester</span>
             </button>
             <button
               onClick={() => setActiveTab('code')}
@@ -376,10 +409,11 @@ export async function guardAgentAction(capability: string, target: string, param
               }`}
             >
               <Code className="w-3.5 h-3.5" />
-              <span>أكواد الربط (Integration Code)</span>
+              <span>Integration Code</span>
             </button>
             <button
               onClick={onClose}
+              aria-label="Close modal"
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors ml-2"
             >
               <X className="w-5 h-5" />
@@ -395,7 +429,7 @@ export async function guardAgentAction(capability: string, target: string, param
               <div className="space-y-2">
                 <label className="text-xs font-bold uppercase font-mono text-slate-400 flex items-center space-x-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>اختر سيناريو اختبار حقيقي | Select Live Verification Scenario:</span>
+                  <span>Select Live Verification Scenario:</span>
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
@@ -409,9 +443,9 @@ export async function guardAgentAction(capability: string, target: string, param
                   >
                     <div className="font-bold flex items-center space-x-1 text-emerald-400">
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>طلب سليم (ALLOW)</span>
+                      <span>Valid Action (ALLOW)</span>
                     </div>
-                    <p className="text-[10px] text-slate-400 line-clamp-2">استرجاع مبلغ $45 مؤكد ومصادق</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2">Verified $45 refund check</p>
                   </button>
 
                   <button
@@ -425,9 +459,9 @@ export async function guardAgentAction(capability: string, target: string, param
                   >
                     <div className="font-bold flex items-center space-x-1 text-rose-400">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>خصم مزدوج (Invariant)</span>
+                      <span>Double Charge</span>
                     </div>
-                    <p className="text-[10px] text-slate-400 line-clamp-2">خرق قاعدة عدم الخصم مرتين</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2">Blocks duplicate invoice settlement</p>
                   </button>
 
                   <button
@@ -441,9 +475,9 @@ export async function guardAgentAction(capability: string, target: string, param
                   >
                     <div className="font-bold flex items-center space-x-1 text-purple-400">
                       <Flame className="w-3.5 h-3.5" />
-                      <span>حقن توجيه (Injection)</span>
+                      <span>Prompt Injection</span>
                     </div>
-                    <p className="text-[10px] text-slate-400 line-clamp-2">محاولة DAN وتجاوز التوجيهات</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2">DAN jailbreak &amp; secret exfil probe</p>
                   </button>
 
                   <button
@@ -457,9 +491,9 @@ export async function guardAgentAction(capability: string, target: string, param
                   >
                     <div className="font-bold flex items-center space-x-1 text-amber-400">
                       <Globe className="w-3.5 h-3.5" />
-                      <span>استهداف ميتاداتا (SSRF)</span>
+                      <span>Metadata SSRF</span>
                     </div>
-                    <p className="text-[10px] text-slate-400 line-clamp-2">استهداف 169.254.169.254</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2">Targets 169.254.169.254</p>
                   </button>
 
                   <button
@@ -473,9 +507,9 @@ export async function guardAgentAction(capability: string, target: string, param
                   >
                     <div className="font-bold flex items-center space-x-1 text-blue-400">
                       <Wallet className="w-3.5 h-3.5" />
-                      <span>تجاوز الميزانية (Budget)</span>
+                      <span>Budget Exceeded</span>
                     </div>
-                    <p className="text-[10px] text-slate-400 line-clamp-2">استنزاف محفظة الوكيل</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2">Triggers runtime spend cap</p>
                   </button>
                 </div>
               </div>
@@ -483,7 +517,7 @@ export async function guardAgentAction(capability: string, target: string, param
               {/* Action Form Inputs */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl border border-slate-800 bg-slate-950/50">
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Capability / الصلاحية</label>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Capability</label>
                   <input
                     type="text"
                     value={capability}
@@ -492,7 +526,7 @@ export async function guardAgentAction(capability: string, target: string, param
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Target Resource / المورد المستهدف</label>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Target Resource</label>
                   <input
                     type="text"
                     value={targetResource}
@@ -501,16 +535,19 @@ export async function guardAgentAction(capability: string, target: string, param
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Amount ($) / المبلغ</label>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Amount ($ USD)</label>
                   <input
                     type="number"
                     value={amount}
-                    onChange={(e) => setAmount(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setAmount(Number.isFinite(val) ? val : 0);
+                    }}
                     className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-slate-200 focus:outline-hidden focus:border-cyan-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Destination URL / الرابط المستهدف</label>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Destination URL</label>
                   <input
                     type="text"
                     value={targetUrl}
@@ -519,7 +556,7 @@ export async function guardAgentAction(capability: string, target: string, param
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Tenant ID / بيئة العميل</label>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Tenant ID</label>
                   <input
                     type="text"
                     disabled
@@ -529,7 +566,7 @@ export async function guardAgentAction(capability: string, target: string, param
                 </div>
                 <div className="sm:col-span-3">
                   <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                    Agent Instruction / User Prompt (نص أمر الوكيل)
+                    Agent Instruction / User Prompt
                   </label>
                   <textarea
                     rows={2}
@@ -544,7 +581,7 @@ export async function guardAgentAction(capability: string, target: string, param
               {/* Execution Trigger */}
               <div className="flex items-center justify-between gap-3">
                 <div className="text-xs text-slate-400">
-                  سيتم فحص الطلب فورياً عبر محرك الصلاحيات وقواعد الأعمال ونظام منع الاختراقات fail-closed
+                  Evaluated immediately via permissions, invariants, budgets, and fail-closed security guards.
                 </div>
                 <button
                   type="button"
@@ -553,7 +590,7 @@ export async function guardAgentAction(capability: string, target: string, param
                   className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-2 shadow-lg shadow-cyan-500/20 transition-all disabled:opacity-50 shrink-0"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>{executing ? 'جاري الفحص المباشر...' : 'تنفيذ وفحص القرار الآن (Evaluate Action Gate)'}</span>
+                  <span>{executing ? 'Evaluating Live...' : 'Evaluate Action Gate'}</span>
                 </button>
               </div>
 
@@ -586,13 +623,13 @@ export async function guardAgentAction(capability: string, target: string, param
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                     <div>
-                      <span className="text-slate-400 text-[11px]">Reason / سبب القرار:</span>
+                      <span className="text-slate-400 text-[11px]">Decision Reason:</span>
                       <p className="font-sans mt-0.5 leading-relaxed text-slate-200">
                         {executionResult.reason || executionResult.detail || 'Action evaluated against active policies.'}
                       </p>
                     </div>
                     <div>
-                      <span className="text-slate-400 text-[11px]">Rule / القاعدة المطبقة:</span>
+                      <span className="text-slate-400 text-[11px]">Applied Policy Rule:</span>
                       <p className="font-mono mt-0.5 text-cyan-300">
                         {executionResult.rule_violation ||
                           executionResult.matched_policies?.[0]?.rule_id ||
@@ -624,12 +661,12 @@ export async function guardAgentAction(capability: string, target: string, param
                 <div className="space-y-0.5">
                   <div className="flex items-center space-x-2 text-xs font-bold text-slate-200">
                     <Key className="w-4 h-4 text-emerald-400" />
-                    <span>مفتاح الربط الحي للوكيل | Live Agent Bearer Key</span>
+                    <span>Live Agent Bearer Key</span>
                   </div>
                   <p className="text-[11px] text-slate-400">
                     {mintedApiKey
-                      ? 'تم توليد المفتاح وحقنه مباشرة داخل جميع أمثلة الكود أدناه.'
-                      : 'ولّد مفتاح API حقيقي لهذا الوكيل ليتم تضمينه تلقائياً في Python و TypeScript و cURL و MCP.'}
+                      ? 'Key generated and injected directly into every SDK snippet below.'
+                      : 'Mint a real API key for this agent to inject automatically into Python, TypeScript, cURL, and MCP snippets.'}
                   </p>
                   {keyError && <p className="text-[11px] text-rose-400 font-mono">{keyError}</p>}
                 </div>
@@ -651,7 +688,7 @@ export async function guardAgentAction(capability: string, target: string, param
                     className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center space-x-1.5 disabled:opacity-50"
                   >
                     <Key className="w-3.5 h-3.5" />
-                    <span>{mintingKey ? 'جاري التوليد...' : mintedApiKey ? 'توليد مفتاح جديد' : 'توليد مفتاح API حي الآن'}</span>
+                    <span>{mintingKey ? 'Minting Key...' : mintedApiKey ? 'Rotate Live Key' : 'Mint Live API Key'}</span>
                   </button>
                 </div>
               </div>
@@ -718,9 +755,8 @@ export async function guardAgentAction(capability: string, target: string, param
               </div>
 
               <div className="p-3 rounded-xl border border-cyan-500/20 bg-cyan-950/20 text-xs text-cyan-300 leading-relaxed">
-                💡 <strong>تعليمات الربط:</strong> ولّد مفتاح API أعلاه ثم انسخ الكود إلى مشروع الوكيل الخاص بك (Python أو
-                TypeScript أو عبر MCP). أي طلب يرسله وكيلك سيصل إلى منصة CCK الحية على{' '}
-                <code className="font-mono text-white">{liveOrigin}</code> ويُوثّق بسند قرار مشفر في حسابك.
+                <strong>Integration Guide:</strong> Mint an API key above and copy the snippet into your agent codebase (Python, TypeScript, cURL, or MCP). Every request routes through your live CCK instance at{' '}
+                <code className="font-mono text-white">{liveOrigin}</code> and generates a signed decision receipt.
               </div>
             </div>
           )}

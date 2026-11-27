@@ -321,7 +321,16 @@ export function registerOrUpdateToolIdentity(params: {
     toFingerprint: fingerprint_hash,
   });
 
+  const hasUnresolvedCriticalOrHighDrift = drifts.some(
+    (d) =>
+      d.tool_identity_id === existing.tool_identity_id &&
+      !d.resolved &&
+      (d.severity === 'CRITICAL' || d.severity === 'HIGH')
+  );
+  const blockedPrior = existing.drift_status === 'DRIFT_BLOCKED' || existing.drift_status === 'PENDING_APPROVAL';
+
   const nextSeq = existing.history.length + 1;
+  const isCleanDrift = !drift || drift.severity === 'LOW';
   const newVersion: ToolFingerprintVersion = {
     version_seq: nextSeq,
     version_label: cleanDef.version,
@@ -331,7 +340,7 @@ export function registerOrUpdateToolIdentity(params: {
     definition: cleanDef,
     recorded_at: nowIso,
     recorded_by: recordedBy,
-    approved: !drift || drift.severity === 'LOW',
+    approved: isCleanDrift && !hasUnresolvedCriticalOrHighDrift && !blockedPrior,
   };
 
   existing.history.unshift(newVersion);
@@ -342,13 +351,13 @@ export function registerOrUpdateToolIdentity(params: {
 
   if (drift) {
     drifts.unshift(drift);
-    if (drift.severity === 'CRITICAL') {
+    if (drift.severity === 'CRITICAL' || existing.drift_status === 'DRIFT_BLOCKED') {
       existing.drift_status = 'DRIFT_BLOCKED';
-    } else if (drift.severity === 'HIGH') {
+    } else if (drift.severity === 'HIGH' || existing.drift_status === 'PENDING_APPROVAL') {
       existing.drift_status = 'PENDING_APPROVAL';
     } else if (drift.severity === 'MEDIUM') {
       existing.drift_status = 'DRIFT_WARNING';
-    } else {
+    } else if (!hasUnresolvedCriticalOrHighDrift) {
       existing.drift_status = 'CLEAN';
     }
   }

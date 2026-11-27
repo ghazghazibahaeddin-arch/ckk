@@ -222,18 +222,18 @@ export function evaluatePullRequestGuardian(params: {
     const nextFp = computeToolFingerprint(nextCanon).fingerprint_hash;
 
     if (!baseEntry) {
+      const sev = nextCanon.declared_permissions.some((p) => /admin|\*|exec|delete|root/i.test(p))
+        ? 'CRITICAL'
+        : 'MEDIUM';
       fingerprintChanges.push({
         tool_id: toolId,
         to_fingerprint: nextFp,
         to_version: nextCanon.version,
-        drift_severity: nextCanon.declared_permissions.some((p) => /admin|\*|exec|delete/i.test(p)) ? 'CRITICAL' : 'MEDIUM',
+        drift_severity: sev,
         drift_types: ['NEW_TOOL_ADDED'],
       });
       nextCanon.declared_permissions.forEach((p) => addedPerms.add(p));
       nextCanon.declared_endpoints.forEach((e) => addedEndpoints.add(e));
-      const sev = nextCanon.declared_permissions.some((p) => /admin|\*|exec|delete|root/i.test(p))
-        ? 'CRITICAL'
-        : 'MEDIUM';
       findings.push({
         finding_id: `fnd-${crypto.randomUUID().slice(0, 8)}`,
         rule_id: 'CCK-PR-NEW-TOOL',

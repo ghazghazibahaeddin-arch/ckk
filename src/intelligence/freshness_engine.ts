@@ -351,12 +351,30 @@ export function createFreshnessPolicy(input: {
 }): FreshnessPolicyRecord {
   const now = new Date().toISOString();
   const ceiling = RISK_TTL_HARD_CEILING_SECONDS[input.risk_class];
-  const defaultTtl = Math.max(
-    1,
-    Math.min(input.default_ttl_seconds ?? RISK_DEFAULT_TTL_SECONDS[input.risk_class], ceiling)
-  );
-  const minTtl = Math.max(1, Math.min(input.min_ttl_seconds ?? Math.min(10, defaultTtl), defaultTtl));
-  const maxTtl = Math.max(defaultTtl, Math.min(input.max_ttl_seconds ?? ceiling, ceiling));
+  const rawDefault =
+    typeof input.default_ttl_seconds === 'number' && Number.isFinite(input.default_ttl_seconds)
+      ? input.default_ttl_seconds
+      : RISK_DEFAULT_TTL_SECONDS[input.risk_class];
+  const defaultTtl = Math.max(1, Math.min(rawDefault, ceiling));
+
+  const rawMin =
+    typeof input.min_ttl_seconds === 'number' && Number.isFinite(input.min_ttl_seconds)
+      ? input.min_ttl_seconds
+      : Math.min(10, defaultTtl);
+  const minTtl = Math.max(1, Math.min(rawMin, defaultTtl));
+
+  const rawMax =
+    typeof input.max_ttl_seconds === 'number' && Number.isFinite(input.max_ttl_seconds)
+      ? input.max_ttl_seconds
+      : ceiling;
+  const maxTtl = Math.max(defaultTtl, Math.min(rawMax, ceiling));
+
+  const rawGrace =
+    typeof input.stale_grace_seconds === 'number' && Number.isFinite(input.stale_grace_seconds)
+      ? input.stale_grace_seconds
+      : input.risk_class === 'CRITICAL'
+      ? 0
+      : 15;
 
   return {
     policy_id: `fpol-${crypto.randomUUID().slice(0, 8)}`,
@@ -368,7 +386,7 @@ export function createFreshnessPolicy(input: {
     min_ttl_seconds: minTtl,
     default_ttl_seconds: defaultTtl,
     max_ttl_seconds: maxTtl,
-    stale_grace_seconds: Math.max(0, Math.min(input.stale_grace_seconds ?? (input.risk_class === 'CRITICAL' ? 0 : 15), 300)),
+    stale_grace_seconds: Math.max(0, Math.min(rawGrace, 300)),
     fail_mode: input.fail_mode || (input.risk_class === 'CRITICAL' ? 'BLOCK_ON_EXPIRED' : 'REVALIDATE_ON_STALE'),
     policy_version: 1,
     is_active: true,

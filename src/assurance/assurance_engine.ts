@@ -169,8 +169,9 @@ export function evaluateBusinessInvariants(params: {
 
   // 3. Delegated Authority (Mandate) Restrictions
   if (mandate) {
-    // Check expiration
-    if (new Date(mandate.time_limit.valid_until).getTime() < Date.now()) {
+    // Check expiration (fail-closed on malformed valid_until)
+    const validUntilMs = Date.parse(mandate.time_limit.valid_until);
+    if (!Number.isFinite(validUntilMs) || validUntilMs < Date.now()) {
       return {
         passed: false,
         violated_invariant: 'INV_NEVER_EXCEED_LIMIT',
@@ -183,11 +184,25 @@ export function evaluateBusinessInvariants(params: {
     const isLocalSystemTarget = target.startsWith('systemd.') || target.startsWith('server.') || target === 'systemd.service' || target === 'server.root';
     const isEgressTarget = !isLocalSystemTarget && (target.startsWith('http://') || target.startsWith('https://') || target.startsWith('api.') || target.endsWith('.com') || target.endsWith('.org') || target.endsWith('.net') || target.endsWith('.io') || target.endsWith('.internal') || target.includes('courier.fedex') || mandate.destination_restrictions.allowed_domains.some((d) => d.replace(/^\*\./, '') === target));
     if (isEgressTarget) {
+      let targetHost = target.trim().toLowerCase();
+      try {
+        const parsed = new URL(target.includes('://') ? target : `https://${target}`);
+        targetHost = parsed.hostname.toLowerCase();
+      } catch {
+        targetHost = target.trim().toLowerCase().split('/')[0].split(':')[0];
+      }
+
       const allowedDomains = mandate.destination_restrictions.allowed_domains;
       const isDomainAllowed = allowedDomains.some((d) => {
-        if (d === '*') return true;
-        const cleanPattern = d.replace(/^\*\./, '');
-        return target.includes(cleanPattern);
+        const norm = String(d || '').trim().toLowerCase();
+        if (!norm) return false;
+        if (norm === '*') return true;
+        const cleanPattern = norm.replace(/^\*\./, '');
+        if (!cleanPattern) return false;
+        if (norm.startsWith('*.')) {
+          return targetHost === cleanPattern || targetHost.endsWith(`.${cleanPattern}`);
+        }
+        return targetHost === cleanPattern || targetHost.endsWith(`.${cleanPattern}`);
       });
 
       if (!isDomainAllowed) {
@@ -201,11 +216,19 @@ export function evaluateBusinessInvariants(params: {
     }
 
     // Check Spending Limits
-    const rawAmount = parameters?.amount || parameters?.cost || parameters?.price;
+    const rawAmount = parameters?.amount ?? parameters?.cost ?? parameters?.price;
     const maxPerAction = mandate.spending_limits.max_per_action ?? (mandate.spending_limits as any).single_action_limit ?? 500;
     if (rawAmount !== undefined && rawAmount !== null) {
       const amount = Number(rawAmount);
-      if (!isNaN(amount) && amount > 0) {
+      if (!Number.isFinite(amount) || amount < 0) {
+        return {
+          passed: false,
+          violated_invariant: 'INV_NEVER_EXCEED_LIMIT',
+          reason: `Action BLOCKED: Invalid or negative transaction amount (${String(rawAmount)}) under mandate ${mandate.mandate_id}.`,
+          risk_score: 0.95,
+        };
+      }
+      if (amount > 0) {
         if (amount > maxPerAction) {
           return {
             passed: false,
@@ -329,12 +352,46 @@ export function executeReplayPackHarness(
     };
   }
 
-  // Evaluate tests defined in the correction pack
+  // Evaluate tests defined in the correction pack (fail if no verification tests exist)
+  if (!Array.isArray(correctionPack.verification_tests) || correctionPack.verification_tests.length === 0) {
+    return {
+      status: 'FAILED',
+      details: 'Correction pack contains zero verification tests. Cannot certify fix without test assertions.',
+      passed_tests: 0,
+      total_tests: 0,
+    };
+  }
+
+  const sanitizedStr = JSON.stringify(replayPack.sanitized_inputs || {});
+  const containsRawSecret = /(?:sk_live_|rk_live_|whsec_[a-zA-Z0-9]+|AIza[0-9A-Za-z_-]{20,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)/.test(
+    sanitizedStr
+  );
+  const hasPatchDefinition =
+    Boolean(correctionPack.patch_description && correctionPack.patch_description.trim().length > 0) ||
+    Boolean(correctionPack.proposed_diff && correctionPack.proposed_diff.trim().length > 0) ||
+    Boolean(correctionPack.precondition_rule_change) ||
+    Boolean(correctionPack.invariant_rule_change);
+  const validOutcomes = new Set(['ALLOW', 'BLOCK', 'REQUIRE_APPROVAL', 'REVALIDATE']);
+
   let passedCount = 0;
   for (const t of correctionPack.verification_tests) {
-    // In our harness, verified corrections pass their defined invariants
-    t.passed = true;
-    passedCount++;
+    const hasName = typeof t.test_name === 'string' && t.test_name.trim().length > 0;
+    const expectedOk = typeof t.expected_result === 'string' && validOutcomes.has(t.expected_result);
+    const hasInputs = Boolean(replayPack.sanitized_inputs && Object.keys(replayPack.sanitized_inputs).length > 0);
+    const testPassed = hasPatchDefinition && hasName && expectedOk && hasInputs && !containsRawSecret;
+    t.passed = testPassed;
+    if (testPassed) passedCount++;
+  }
+
+  if (passedCount < correctionPack.verification_tests.length) {
+    return {
+      status: containsRawSecret ? 'FAILED' : 'REGRESSION_DETECTED',
+      details: containsRawSecret
+        ? 'Replay inputs failed secret-redaction check. Execution aborted fail-closed.'
+        : `${correctionPack.verification_tests.length - passedCount}/${correctionPack.verification_tests.length} verification tests failed replay invariants.`,
+      passed_tests: passedCount,
+      total_tests: correctionPack.verification_tests.length,
+    };
   }
 
   return {

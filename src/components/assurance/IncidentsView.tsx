@@ -5,11 +5,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  FileText,
   Plus,
-  ArrowRight,
-  Lock,
-  Layers,
   Terminal,
 } from 'lucide-react';
 import type {
@@ -39,7 +35,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onRefresh,
   tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
@@ -47,8 +43,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 }) => {
   const [runningPackId, setRunningPackId] = useState<string | null>(null);
   const [approvingPackId, setApprovingPackId] = useState<string | null>(null);
+  const [creatingIncident, setCreatingIncident] = useState(false);
   const [replayOutput, setReplayOutput] = useState<{ id: string; result: any } | null>(null);
   const [showNewIncidentModal, setShowNewIncidentModal] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // New Incident Form
   const [newIncidentForm, setNewIncidentForm] = useState({
@@ -62,6 +60,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
   const handleCreateIncident = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingIncident) return;
+    setCreatingIncident(true);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
       const res = await fetcher('/api/v1/incidents', {
@@ -76,39 +77,50 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           affected_contracts: newIncidentForm.affected_contracts.split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });
-      if (res.ok) {
-        setShowNewIncidentModal(false);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to create incident (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to create incident:', err);
+      setShowNewIncidentModal(false);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to create incident');
+    } finally {
+      setCreatingIncident(false);
     }
   };
 
   const handleRunReplay = async (replayPackId: string) => {
+    if (!replayPackId || runningPackId !== null) return;
     setRunningPackId(replayPackId);
     setReplayOutput(null);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/incidents/replay-packs/${replayPackId}/run`, {
+      const res = await fetcher(`/api/v1/incidents/replay-packs/${encodeURIComponent(replayPackId)}/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to execute replay harness (${res.status})`);
+      }
       setReplayOutput({ id: replayPackId, result: data });
       onRefresh();
-    } catch (err) {
-      console.error('Failed to execute replay pack harness:', err);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to execute replay pack harness');
     } finally {
       setRunningPackId(null);
     }
   };
 
   const handleApproveCorrection = async (packId: string) => {
+    if (!packId || approvingPackId !== null) return;
     setApprovingPackId(packId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/incidents/corrections/${packId}/approve`, {
+      const res = await fetcher(`/api/v1/incidents/corrections/${encodeURIComponent(packId)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -116,11 +128,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           notes: 'Signed off following successful isolated replay harness execution.',
         }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to approve correction pack (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to approve correction pack:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to approve correction pack');
     } finally {
       setApprovingPackId(null);
     }
@@ -186,6 +200,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
+
       {/* Incidents Overview List */}
       <div className="space-y-4">
         <h3 className="font-bold text-sm flex items-center space-x-2">
@@ -247,10 +268,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           </div>
 
           <div className="divide-y divide-slate-800">
-            {correctionPacks.map((cpk) => {
+            {correctionPacks.map((cpk, idx) => {
               const packId = cpk.pack_id || cpk.correction_pack_id || '';
               return (
-                <div key={packId} className="p-4 space-y-3">
+                <div key={packId || `cpk-${idx}`} className="p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <div>
                       <span className="font-mono text-xs font-bold text-cyan-300">{packId}</span>
@@ -287,8 +308,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     {cpk.state !== 'APPROVED' && (
                       <button
                         onClick={() => handleApproveCorrection(packId)}
-                        disabled={approvingPackId === packId}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors"
+                        disabled={approvingPackId === packId || !packId}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors disabled:opacity-50"
                       >
                         {approvingPackId === packId ? 'Approving...' : 'Approve & Promote'}
                       </button>
@@ -418,9 +439,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
+                  disabled={creatingIncident}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                 >
-                  Record Incident
+                  {creatingIncident ? 'Recording...' : 'Record Incident'}
                 </button>
               </div>
             </form>

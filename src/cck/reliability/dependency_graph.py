@@ -45,6 +45,10 @@ class DependencyGraph:
         """Retrieve node by ID."""
         return self._nodes.get(node_id)
 
+    def get_all_nodes(self) -> list[str]:
+        """Return all registered node IDs in the dependency graph."""
+        return list(self._nodes.keys())
+
     def add_dependency(
         self,
         dependent_node_id: str,

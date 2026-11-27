@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -61,6 +61,7 @@ import {
   GitCompare,
   Award,
   Globe,
+  CreditCard,
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
@@ -74,6 +75,7 @@ import {
   saveDecisionReceipt,
   loadUserWorkspaceFromFirestore,
   testFirestoreConnection,
+  formatFirebaseAuthError,
 } from './firebase';
 import { ContractsView } from './components/assurance/ContractsView';
 import { ConflictsView } from './components/assurance/ConflictsView';
@@ -94,6 +96,7 @@ import { FactRadarIntelligenceView } from './components/intelligence/FactRadarIn
 import { ToolMcpRuntimeView } from './components/intelligence/ToolMcpRuntimeView';
 import { SecureRuntimeProtectionView } from './components/intelligence/SecureRuntimeProtectionView';
 import { DeveloperEcosystemView } from './components/intelligence/DeveloperEcosystemView';
+import { BillingPricingView, type EntitlementsPayload } from './components/BillingPricingView';
 import type {
   ActionContractRecord,
   ContractExecutionRecord,
@@ -351,17 +354,33 @@ type NavSection =
   | 'fact_intelligence'
   | 'tool_mcp_gateway'
   | 'secure_runtime'
-  | 'developer_ecosystem';
+  | 'developer_ecosystem'
+  | 'billing';
 
 export default function App() {
   // Navigation & Viewport State
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [activeSection, setActiveSection] = useState<NavSection>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('section') === 'billing' || params.has('checkout')) {
+        return 'billing';
+      }
+    }
+    return 'overview';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [showPublicRegistry, setShowPublicRegistry] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     return params.has('trust_profile') || params.get('public_registry') === '1';
+  });
+  const [entitlements, setEntitlements] = useState<EntitlementsPayload | null>(null);
+  const [checkoutReturnNotice, setCheckoutReturnNotice] = useState<{ status: string; plan?: string | null } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const chk = params.get('checkout');
+    return chk ? { status: chk, plan: params.get('plan') } : null;
   });
 
   // CCK Decision Integrity Assurance State
@@ -573,16 +592,79 @@ export default function App() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const showNotification = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const showNotification = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setNotice({ message, type });
-    setTimeout(() => setNotice(null), 5000);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 5000);
+  }, []);
+
+  const copyText = async (text: string, id: string) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setCopiedId(id);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
+      }
+    } catch {
+      showNotification('Clipboard unavailable in this context', 'info');
+    }
   };
 
-  const copyText = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
+  const resetTenantWorkspaceState = useCallback(() => {
+    setProjects([]);
+    setActiveProjectId('');
+    setAgents([]);
+    setReceipts([]);
+    setAudits([]);
+    setApiKeys([]);
+    setApprovals([]);
+    setFacts([]);
+    setEvidenceList([]);
+    setDependencies([]);
+    setPolicies([]);
+    setContracts([]);
+    setContractExecutions([]);
+    setFactHistory([]);
+    setConflicts([]);
+    setRevalidations([]);
+    setMandates([]);
+    setInvariants([]);
+    setSkills([]);
+    setSkillReceipts([]);
+    setIncidents([]);
+    setCorrectionPacks([]);
+    setReplayPacks([]);
+    setDelegations([]);
+    setBudgets([]);
+    setMcpServers([]);
+    setCapabilityEvidence([]);
+    setActiveKillSwitchesCount(0);
+    setEntitlements(null);
+    setSystemStatus(null);
+    setChainVerify(null);
+    setFailureLabResult(null);
+    setBenchmarkResult(null);
+    setScenarioReport(null);
+    setWebhookResult(null);
+    setGateResult(null);
+    setNewlyCreatedKey(null);
+    setPlaygroundAgent(null);
+    setShowPlaygroundModal(false);
+    setSelectedReceiptModal(null);
+    setRegisteredAgent(null);
+    setAgentCredentials(null);
+  }, []);
 
   // -----------------------------------------------------------
   // Authenticated Tenant Fetch Helper (Bearer Session Token)
@@ -593,10 +675,13 @@ export default function App() {
       if (!headers.has('Content-Type') && (!init?.method || init.method !== 'GET')) {
         headers.set('Content-Type', 'application/json');
       }
+      if (!headers.has('X-Requested-With')) {
+        headers.set('X-Requested-With', 'CCK-Console');
+      }
       if (!headers.has('Authorization') && currentUser.sessionToken) {
         headers.set('Authorization', `Bearer ${currentUser.sessionToken}`);
       }
-      return fetch(url, { ...init, headers });
+      return fetch(url, { ...init, credentials: 'include', headers });
     },
     [currentUser.sessionToken]
   );
@@ -620,8 +705,9 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/projects');
       if (res.ok) {
-        const data = await res.json();
-        if (data.length === 0) {
+        const data = await res.json().catch(() => []);
+        const list = Array.isArray(data) ? data : [];
+        if (list.length === 0) {
           // Auto-bootstrap primary production project for this user's tenant
           const createRes = await authFetch('/api/v1/projects', {
             method: 'POST',
@@ -639,9 +725,9 @@ export default function App() {
             return;
           }
         }
-        setProjects(data);
-        if (data.length > 0 && (!activeProjectId || !data.some((p: any) => p.project_id === activeProjectId))) {
-          setActiveProjectId(data[0].project_id);
+        setProjects(list);
+        if (list.length > 0 && (!activeProjectId || !list.some((p: any) => p.project_id === activeProjectId))) {
+          setActiveProjectId(list[0].project_id);
         }
       }
     } catch (err) {
@@ -652,10 +738,10 @@ export default function App() {
   const fetchApiKeys = useCallback(async (projId: string) => {
     if (!projId) return;
     try {
-      const res = await authFetch(`/api/v1/projects/${projId}/keys`);
+      const res = await authFetch(`/api/v1/projects/${encodeURIComponent(projId)}/keys`);
       if (res.ok) {
-        const data = await res.json();
-        setApiKeys(data);
+        const data = await res.json().catch(() => []);
+        setApiKeys(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch api keys', err);
@@ -666,8 +752,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/facts');
       if (res.ok) {
-        const data = await res.json();
-        setFacts(data);
+        const data = await res.json().catch(() => []);
+        setFacts(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch facts', err);
@@ -678,8 +764,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/evidence');
       if (res.ok) {
-        const data = await res.json();
-        setEvidenceList(data);
+        const data = await res.json().catch(() => []);
+        setEvidenceList(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch evidence', err);
@@ -688,11 +774,11 @@ export default function App() {
 
   const fetchDependencies = useCallback(async (projId?: string) => {
     try {
-      const url = projId ? `/api/v1/dependencies?project_id=${projId}` : '/api/v1/dependencies';
+      const url = projId ? `/api/v1/dependencies?project_id=${encodeURIComponent(projId)}` : '/api/v1/dependencies';
       const res = await authFetch(url);
       if (res.ok) {
-        const data = await res.json();
-        setDependencies(data);
+        const data = await res.json().catch(() => []);
+        setDependencies(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch dependencies', err);
@@ -703,8 +789,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/approvals');
       if (res.ok) {
-        const data = await res.json();
-        setApprovals(data);
+        const data = await res.json().catch(() => []);
+        setApprovals(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch approvals', err);
@@ -715,8 +801,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/policies');
       if (res.ok) {
-        const data = await res.json();
-        setPolicies(data);
+        const data = await res.json().catch(() => []);
+        setPolicies(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch policies', err);
@@ -727,8 +813,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/audits?limit=50');
       if (res.ok) {
-        const data = await res.json();
-        setAudits(data);
+        const data = await res.json().catch(() => []);
+        setAudits(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch audits', err);
@@ -739,8 +825,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/connectors');
       if (res.ok) {
-        const data = await res.json();
-        setConnectors(data);
+        const data = await res.json().catch(() => []);
+        setConnectors(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch connectors', err);
@@ -751,8 +837,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/scenarios');
       if (res.ok) {
-        const data = await res.json();
-        setScenarios(data);
+        const data = await res.json().catch(() => []);
+        setScenarios(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch scenarios', err);
@@ -763,7 +849,7 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/mcp/config');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         setMcpConfig(data);
       }
     } catch (err) {
@@ -775,8 +861,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/receipts?redact=false');
       if (res.ok) {
-        const data = await res.json();
-        setReceipts(data);
+        const data = await res.json().catch(() => []);
+        setReceipts(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch receipts', err);
@@ -787,8 +873,8 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/agents');
       if (res.ok) {
-        const data = await res.json();
-        setAgents(data);
+        const data = await res.json().catch(() => []);
+        setAgents(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.warn('Failed to fetch agents', err);
@@ -835,27 +921,60 @@ export default function App() {
         authFetch('/api/v1/kill-switches').catch(() => null),
       ]);
 
-      if (contractsRes?.ok) setContracts(await contractsRes.json());
-      if (executionsRes?.ok) setContractExecutions(await executionsRes.json());
-      if (historyRes?.ok) setFactHistory(await historyRes.json());
-      if (conflictsRes?.ok) setConflicts(await conflictsRes.json());
-      if (revalsRes?.ok) setRevalidations(await revalsRes.json());
-      if (mandatesRes?.ok) setMandates(await mandatesRes.json());
-      if (invariantsRes?.ok) setInvariants(await invariantsRes.json());
-      if (skillsRes?.ok) setSkills(await skillsRes.json());
-      if (impactRes?.ok) setSkillReceipts(await impactRes.json());
-      if (incidentsRes?.ok) setIncidents(await incidentsRes.json());
-      if (correctionsRes?.ok) setCorrectionPacks(await correctionsRes.json());
-      if (replayPacksRes?.ok) setReplayPacks(await replayPacksRes.json());
-      if (delegationsRes?.ok) setDelegations(await delegationsRes.json());
-      if (budgetsRes?.ok) setBudgets(await budgetsRes.json());
-      if (mcpServersRes?.ok) setMcpServers(await mcpServersRes.json());
-      if (capabilityRes?.ok) setCapabilityEvidence(await capabilityRes.json());
-      if (killSwitchesRes?.ok) {
-        const ksList = await killSwitchesRes.json();
+      const readArr = async (r: Response | null) => {
+        if (!r?.ok) return null;
+        const d = await r.json().catch(() => null);
+        return Array.isArray(d) ? d : null;
+      };
+
+      const [c, ce, fh, cf, rv, md, inv, sk, sr, inc, cp, rp, dlg, bg, mcp, cap, ksList] = await Promise.all([
+        readArr(contractsRes),
+        readArr(executionsRes),
+        readArr(historyRes),
+        readArr(conflictsRes),
+        readArr(revalsRes),
+        readArr(mandatesRes),
+        readArr(invariantsRes),
+        readArr(skillsRes),
+        readArr(impactRes),
+        readArr(incidentsRes),
+        readArr(correctionsRes),
+        readArr(replayPacksRes),
+        readArr(delegationsRes),
+        readArr(budgetsRes),
+        readArr(mcpServersRes),
+        readArr(capabilityRes),
+        readArr(killSwitchesRes),
+      ]);
+
+      if (c) setContracts(c);
+      if (ce) setContractExecutions(ce);
+      if (fh) setFactHistory(fh);
+      if (cf) setConflicts(cf);
+      if (rv) setRevalidations(rv);
+      if (md) setMandates(md);
+      if (inv) setInvariants(inv);
+      if (sk) setSkills(sk);
+      if (sr) setSkillReceipts(sr);
+      if (inc) setIncidents(inc);
+      if (cp) setCorrectionPacks(cp);
+      if (rp) setReplayPacks(rp);
+      if (dlg) setDelegations(dlg);
+      if (bg) setBudgets(bg);
+      if (mcp) setMcpServers(mcp);
+      if (cap) setCapabilityEvidence(cap);
+      if (ksList) {
         setActiveKillSwitchesCount(
-          Array.isArray(ksList) ? ksList.filter((k: { status?: string }) => k.status === 'ACTIVE').length : 0
+          ksList.filter((k: { status?: string }) => k.status === 'ACTIVE').length
         );
+      }
+
+      const subRes = await authFetch('/api/v1/billing/subscription').catch(() => null);
+      if (subRes?.ok) {
+        const subData = await subRes.json().catch(() => ({}));
+        if (subData?.entitlements) {
+          setEntitlements(subData.entitlements);
+        }
       }
     } catch (err) {
       console.warn('Failed to fetch assurance data', err);
@@ -867,6 +986,7 @@ export default function App() {
   // -----------------------------------------------------------
   useEffect(() => {
     let active = true;
+    void testFirestoreConnection();
 
     const syncWorkspaceWithToken = async (
       token: string,
@@ -877,8 +997,10 @@ export default function App() {
       try {
         await fetch('/api/v1/workspace/sync', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
+            'X-Requested-With': 'CCK-Console',
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
@@ -894,6 +1016,9 @@ export default function App() {
 
     const unsubscribe = subscribeToAuth(async (fbUser) => {
       if (!active) return;
+      // Scrub any legacy localStorage session tokens from earlier builds
+      localStorage.removeItem('cck_user_session');
+
       if (fbUser) {
         let workspaceDocs: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] } = {
           projects: [],
@@ -911,7 +1036,11 @@ export default function App() {
           const idToken = await fbUser.getIdToken();
           const sessRes = await fetch('/api/v1/auth/firebase-session', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'CCK-Console',
+            },
             body: JSON.stringify({ idToken }),
           });
           if (!sessRes.ok) {
@@ -931,14 +1060,12 @@ export default function App() {
           };
           await syncWorkspaceWithToken(token, nextUser.tenantId, workspaceDocs);
           if (!active) return;
-          localStorage.setItem('cck_user_session', JSON.stringify(nextUser));
           setCurrentUser(nextUser);
           setIsAuthenticated(true);
           setAuthReady(true);
           return;
         } catch (err) {
           console.warn('Failed to exchange Firebase token for CCK session:', err);
-          localStorage.removeItem('cck_user_session');
           if (active) {
             setIsAuthenticated(false);
             setAuthReady(true);
@@ -947,39 +1074,34 @@ export default function App() {
         }
       }
 
-      // Check stored password / sandbox session when Firebase user is absent
+      // Restore password / sandbox session strictly via HttpOnly cookie (/api/v1/auth/me)
       try {
-        const savedRaw = localStorage.getItem('cck_user_session');
-        if (savedRaw) {
-          const parsed = JSON.parse(savedRaw);
-          if (parsed?.sessionToken && parsed.authProvider !== 'google') {
-            const meRes = await fetch('/api/v1/auth/me', {
-              headers: { Authorization: `Bearer ${parsed.sessionToken}` },
-            });
-            if (meRes.ok) {
-              const meData = await meRes.json();
-              const srvUser = meData.user || {};
-              const restoredUser = {
-                userId: String(srvUser.user_id || parsed.userId),
-                username: String(srvUser.username || parsed.username || parsed.userId),
-                displayName: String(srvUser.display_name || parsed.displayName || srvUser.username || 'CCK Engineer'),
-                role: String(srvUser.role || 'supervisor'),
-                tenantId: String(srvUser.tenant_id || parsed.tenantId),
-                sessionToken: String(parsed.sessionToken),
-                authProvider: (parsed.authProvider === 'sandbox' ? 'sandbox' : 'password') as 'sandbox' | 'password',
-              };
-              if (!active) return;
-              localStorage.setItem('cck_user_session', JSON.stringify(restoredUser));
-              setCurrentUser(restoredUser);
-              setIsAuthenticated(true);
-              setAuthReady(true);
-              return;
-            }
+        const meRes = await fetch('/api/v1/auth/me', {
+          credentials: 'include',
+          headers: { 'X-Requested-With': 'CCK-Console' },
+        });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          const srvUser = meData.user || {};
+          if (srvUser.user_id && srvUser.tenant_id) {
+            const restoredUser = {
+              userId: String(srvUser.user_id),
+              username: String(srvUser.username || srvUser.user_id),
+              displayName: String(srvUser.display_name || srvUser.username || 'CCK Engineer'),
+              role: String(srvUser.role || 'supervisor'),
+              tenantId: String(srvUser.tenant_id),
+              sessionToken: '',
+              authProvider: (String(srvUser.tenant_id).startsWith('tenant_sandbox_') ? 'sandbox' : 'password') as 'sandbox' | 'password',
+            };
+            if (!active) return;
+            setCurrentUser(restoredUser);
+            setIsAuthenticated(true);
+            setAuthReady(true);
+            return;
           }
-          localStorage.removeItem('cck_user_session');
         }
       } catch {
-        localStorage.removeItem('cck_user_session');
+        // Ignore unauthenticated session check
       }
 
       if (active) {
@@ -1011,6 +1133,37 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // Global Escape Key Handler for Modals, Drawers, and Public Views
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmDeleteAgentId) { setConfirmDeleteAgentId(null); return; }
+      if (confirmRevokeKeyId) { setConfirmRevokeKeyId(null); return; }
+      if (selectedReceiptModal) { setSelectedReceiptModal(null); return; }
+      if (showConnectAgentModal) { setShowConnectAgentModal(false); setOnboardingStep(1); return; }
+      if (showAddDepModal) { setShowAddDepModal(false); return; }
+      if (showAddFactModal) { setShowAddFactModal(false); return; }
+      if (showNewProjectModal) { setShowNewProjectModal(false); return; }
+      if (showAuthModal) { setShowAuthModal(false); return; }
+      if (mobileMenuOpen) { setMobileMenuOpen(false); return; }
+      if (!isAuthenticated && showPublicRegistry) { setShowPublicRegistry(false); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    confirmDeleteAgentId,
+    confirmRevokeKeyId,
+    selectedReceiptModal,
+    showConnectAgentModal,
+    showAddDepModal,
+    showAddFactModal,
+    showNewProjectModal,
+    showAuthModal,
+    mobileMenuOpen,
+    isAuthenticated,
+    showPublicRegistry,
+  ]);
 
   // Initial Boot (Only runs once user has authenticated into their tenant workspace)
   useEffect(() => {
@@ -1089,11 +1242,11 @@ export default function App() {
       });
 
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         const matched = data.matched_policies?.[0]?.rule_id || (data.decision === 'ALLOW' ? 'POL-DEFAULT' : 'POL-GATE');
         setGateResult({
-          decision: data.decision,
-          riskScore: data.risk_score,
+          decision: data.decision || 'BLOCK',
+          riskScore: Number(data.risk_score ?? 0),
           rule: matched,
           reason: data.reason || 'Action evaluated across policies and dependency preconditions.',
           remediation: data.remediation_suggestions?.[0],
@@ -1118,8 +1271,8 @@ export default function App() {
         fetchReceipts();
         fetchStatus();
       } else {
-        const err = await res.json();
-        showNotification(err.detail || 'Evaluation failed', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Evaluation failed', 'error');
       }
     } catch {
       showNotification('Could not reach Action Gate backend', 'error');
@@ -1152,8 +1305,8 @@ export default function App() {
         fetchFacts();
         fetchStatus();
       } else {
-        const err = await res.json();
-        showNotification(err.detail || 'Failed to invalidate fact', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to invalidate fact', 'error');
       }
     } catch {
       showNotification('Failed to reach backend to invalidate fact', 'error');
@@ -1169,15 +1322,18 @@ export default function App() {
     e.preventDefault();
     if (!activeProjectId) return;
     try {
-      const res = await authFetch(`/api/v1/projects/${activeProjectId}/keys`, {
+      const res = await authFetch(`/api/v1/projects/${encodeURIComponent(activeProjectId)}/keys`, {
         method: 'POST',
         body: JSON.stringify({ name: newKeyName }),
       });
       if (res.ok) {
-        const data = await res.json();
-        setNewlyCreatedKey(data);
+        const data = await res.json().catch(() => null);
+        if (data) setNewlyCreatedKey(data);
         fetchApiKeys(activeProjectId);
         showNotification('API Key issued successfully. Copy your plaintext token now.', 'success');
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to issue API key', 'error');
       }
     } catch {
       showNotification('Failed to issue API key', 'error');
@@ -1189,12 +1345,15 @@ export default function App() {
   // -----------------------------------------------------------
   const executeRevokeApiKey = async (keyId: string) => {
     try {
-      const res = await authFetch(`/api/v1/projects/${activeProjectId}/keys/${keyId}`, {
+      const res = await authFetch(`/api/v1/projects/${encodeURIComponent(activeProjectId)}/keys/${encodeURIComponent(keyId)}`, {
         method: 'DELETE',
       });
       if (res.ok) {
         showNotification('Key revoked immediately.', 'info');
         fetchApiKeys(activeProjectId);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to revoke key', 'error');
       }
     } catch {
       showNotification('Failed to revoke key', 'error');
@@ -1222,7 +1381,7 @@ export default function App() {
         }),
       });
       if (res.ok) {
-        const created = await res.json();
+        const created = await res.json().catch(() => ({}));
         const agentObj: AgentItem = created.agent || created;
         const creds = created.credentials || null;
 
@@ -1238,8 +1397,12 @@ export default function App() {
         fetchStatus();
         if (activeProjectId) fetchApiKeys(activeProjectId);
       } else {
-        const err = await res.json();
-        showNotification(err.detail || 'Failed to register agent', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to register agent', 'error');
+        if (res.status === 402) {
+          setShowConnectAgentModal(false);
+          setActiveSection('billing');
+        }
       }
     } catch {
       showNotification('Failed to register agent', 'error');
@@ -1251,14 +1414,14 @@ export default function App() {
     setVerifyingHeartbeat(true);
     setHeartbeatSuccess(null);
     try {
-      const res = await authFetch(`/api/v1/agents/${registeredAgent.agent_id}/heartbeat`, {
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(registeredAgent.agent_id)}/heartbeat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${agentCredentials.api_key}`,
         },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setHeartbeatPayload(data);
       if (res.ok && data.status === 'CONNECTED') {
         setHeartbeatSuccess(true);
@@ -1274,7 +1437,7 @@ export default function App() {
         fetchStatus();
       } else {
         setHeartbeatSuccess(false);
-        showNotification(data.detail || 'Heartbeat verification failed', 'error');
+        showNotification(data.detail || data.error || 'Heartbeat verification failed', 'error');
       }
     } catch {
       setHeartbeatSuccess(false);
@@ -1285,66 +1448,80 @@ export default function App() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (authLoading) return;
     setAuthLoading(true);
     setAuthError(null);
     try {
       const user = await signInWithGoogle();
-      if (user) {
-        let workspaceDocs: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] } = {
-          projects: [],
-          agents: [],
-        };
-        try {
-          await syncUserProfile(user);
-          const loaded = await loadUserWorkspaceFromFirestore(user.uid);
-          workspaceDocs = { projects: loaded.projects, agents: loaded.agents };
-        } catch {
-          // Non-fatal fallback
-        }
-
-        const idToken = await user.getIdToken();
-        const sessRes = await fetch('/api/v1/auth/firebase-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        });
-        const sessData = await sessRes.json().catch(() => ({}));
-        if (!sessRes.ok || !sessData.token) {
-          throw new Error(sessData.detail || 'تعذر توثيق جلسة Google مع خادم CCK');
-        }
-        const token = String(sessData.token);
-        const srvUser = sessData.user || {};
-        const nextUser = {
-          userId: String(srvUser.user_id || user.uid),
-          username: String(srvUser.username || user.email || user.uid),
-          displayName: String(srvUser.display_name || user.displayName || user.email || 'CCK Engineer'),
-          role: String(srvUser.role || 'supervisor'),
-          tenantId: String(srvUser.tenant_id || `tenant_${user.uid}`),
-          sessionToken: token,
-          authProvider: 'google' as const,
-        };
-
-        await fetch('/api/v1/workspace/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            tenant_id: nextUser.tenantId,
-            projects: workspaceDocs.projects,
-            agents: workspaceDocs.agents,
-          }),
-        }).catch(() => {});
-
-        localStorage.setItem('cck_user_session', JSON.stringify(nextUser));
-        setCurrentUser(nextUser);
-        setIsAuthenticated(true);
-        setShowAuthModal(false);
-        showNotification(`تم تسجيل الدخول بنجاح باسم ${nextUser.displayName}`, 'success');
+      if (!user) {
+        showNotification('Google sign-in was cancelled.', 'info');
+        return;
       }
-    } catch (err: any) {
-      const msg = err?.message || 'Google Sign-In was cancelled or encountered an error';
+      let workspaceDocs: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] } = {
+        projects: [],
+        agents: [],
+      };
+      try {
+        await syncUserProfile(user);
+        const loaded = await loadUserWorkspaceFromFirestore(user.uid);
+        workspaceDocs = { projects: loaded.projects, agents: loaded.agents };
+      } catch {
+        // Non-fatal fallback
+      }
+
+      const idToken = await user.getIdToken();
+      const sessRes = await fetch('/api/v1/auth/firebase-session', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CCK-Console',
+        },
+        body: JSON.stringify({ idToken }),
+      });
+      const sessData = await sessRes.json().catch(() => ({}));
+      if (!sessRes.ok || !sessData.token) {
+        throw new Error(sessData.detail || 'Could not authenticate Google session with CCK server');
+      }
+      const token = String(sessData.token);
+      const srvUser = sessData.user || {};
+      const nextUser = {
+        userId: String(srvUser.user_id || user.uid),
+        username: String(srvUser.username || user.email || user.uid),
+        displayName: String(srvUser.display_name || user.displayName || user.email || 'CCK Engineer'),
+        role: String(srvUser.role || 'supervisor'),
+        tenantId: String(srvUser.tenant_id || `tenant_${user.uid}`),
+        sessionToken: token,
+        authProvider: 'google' as const,
+      };
+
+      await fetch('/api/v1/workspace/sync', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CCK-Console',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          tenant_id: nextUser.tenantId,
+          projects: workspaceDocs.projects,
+          agents: workspaceDocs.agents,
+        }),
+      }).catch(() => {});
+
+      localStorage.removeItem('cck_user_session');
+      setCurrentUser(nextUser);
+      setIsAuthenticated(true);
+      setShowAuthModal(false);
+      showNotification(`Signed in as ${nextUser.displayName}`, 'success');
+    } catch (err: unknown) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showNotification('Google sign-in was cancelled.', 'info');
+        return;
+      }
+      const msg = formatFirebaseAuthError(err);
       setAuthError(msg);
       showNotification(msg, 'error');
     } finally {
@@ -1359,11 +1536,15 @@ export default function App() {
       const savedSandboxUid = localStorage.getItem('cck_sandbox_uid') || undefined;
       const res = await fetch('/api/v1/auth/sandbox', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CCK-Console',
+        },
         body: JSON.stringify({ sandbox_id: savedSandboxUid }),
       });
       if (!res.ok) {
-        throw new Error('تعذر تهيئة بيئة التجربة المعزولة');
+        throw new Error('Could not initialize isolated sandbox environment');
       }
       const data = await res.json();
       if (data.sandbox_id) {
@@ -1378,11 +1559,11 @@ export default function App() {
         sessionToken: String(data.token),
         authProvider: 'sandbox' as const,
       };
-      localStorage.setItem('cck_user_session', JSON.stringify(nextUser));
+      localStorage.removeItem('cck_user_session');
       setCurrentUser(nextUser);
       setIsAuthenticated(true);
       setShowAuthModal(false);
-      showNotification('تم فتح بيئة تجربة معزولة خاصة بك بنجاح.', 'success');
+      showNotification('Isolated sandbox workspace opened.', 'success');
     } catch (err: any) {
       const msg = err?.message || 'Failed to enter isolated sandbox';
       setAuthError(msg);
@@ -1394,12 +1575,14 @@ export default function App() {
 
   const handleSignOutUser = async () => {
     try {
-      if (currentUser.sessionToken) {
-        await fetch('/api/v1/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${currentUser.sessionToken}` },
-        }).catch(() => {});
-      }
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'CCK-Console',
+          ...(currentUser.sessionToken ? { Authorization: `Bearer ${currentUser.sessionToken}` } : {}),
+        },
+      }).catch(() => {});
       await signOutUser().catch(() => {});
       localStorage.removeItem('cck_user_session');
       setCurrentUser({
@@ -1411,16 +1594,10 @@ export default function App() {
         sessionToken: '',
         authProvider: 'password',
       });
-      setProjects([]);
-      setActiveProjectId('');
-      setAgents([]);
-      setReceipts([]);
-      setAudits([]);
-      setApiKeys([]);
-      setApprovals([]);
+      resetTenantWorkspaceState();
       setIsAuthenticated(false);
       setShowAuthModal(false);
-      showNotification('تم تسجيل الخروج بأمان', 'info');
+      showNotification('Signed out securely', 'info');
     } catch {
       showNotification('Error signing out', 'error');
     }
@@ -1429,7 +1606,7 @@ export default function App() {
   const handleTestAgentGate = async (agent: AgentItem) => {
     setTestingAgentId(agent.agent_id);
     try {
-      const res = await authFetch(`/api/v1/agents/${agent.agent_id}/test-gate`, {
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agent.agent_id)}/test-gate`, {
         method: 'POST',
         body: JSON.stringify({
           target: agent.target_resource,
@@ -1437,7 +1614,7 @@ export default function App() {
         }),
       });
       if (res.ok) {
-        const result = await res.json();
+        const result = await res.json().catch(() => ({}));
         showNotification(
           `Action evaluated for ${agent.name}: Verdict = ${result.verdict} (${result.reason})`,
           result.verdict === 'ALLOW' ? 'success' : 'error'
@@ -1457,7 +1634,8 @@ export default function App() {
         fetchReceipts();
         fetchStatus();
       } else {
-        showNotification('Failed to test agent gate', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to test agent gate', 'error');
       }
     } catch {
       showNotification('Could not connect to agent gate tester', 'error');
@@ -1469,11 +1647,11 @@ export default function App() {
   const handleToggleAgentDrift = async (agent: AgentItem) => {
     setTogglingAgentId(agent.agent_id);
     try {
-      const res = await authFetch(`/api/v1/agents/${agent.agent_id}/drift-toggle`, {
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agent.agent_id)}/drift-toggle`, {
         method: 'POST',
       });
       if (res.ok) {
-        const result = await res.json();
+        const result = await res.json().catch(() => ({}));
         showNotification(
           `Prerequisite fact for ${agent.name} is now ${result.new_fact_state}. Test the gate to observe verdict!`,
           result.new_fact_state === 'VALID' ? 'success' : 'info'
@@ -1481,6 +1659,9 @@ export default function App() {
         fetchFacts();
         fetchAgents();
         fetchStatus();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to toggle drift state', 'error');
       }
     } catch {
       showNotification('Failed to toggle drift state', 'error');
@@ -1491,14 +1672,15 @@ export default function App() {
 
   const executeDeleteAgent = async (agentId: string) => {
     try {
-      const res = await authFetch(`/api/v1/agents/${agentId}`, { method: 'DELETE' });
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
       if (res.ok) {
         setAgents((prev) => prev.filter((a) => a.agent_id !== agentId));
         deleteUserAgentDoc(agentId).catch(() => {});
         showNotification('Agent permanently deleted and resources purged.', 'info');
         fetchStatus();
       } else {
-        showNotification('Failed to delete agent', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to delete agent', 'error');
       }
     } catch {
       showNotification('Failed to delete agent', 'error');
@@ -1509,38 +1691,75 @@ export default function App() {
 
   const handleDisconnectAgent = async (agentId: string) => {
     try {
-      const res = await authFetch(`/api/v1/agents/${agentId}/disconnect`, { method: 'POST' });
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/disconnect`, { method: 'POST' });
       if (res.ok) {
         showNotification('Agent disconnected and API key deauthorized.', 'info');
         fetchAgents();
         fetchStatus();
       } else {
-        showNotification('Failed to disconnect agent.', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to disconnect agent.', 'error');
       }
     } catch {
       showNotification('Network error while disconnecting agent.', 'error');
     }
   };
 
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleExportAgentData = async (agentId: string) => {
     try {
-      const res = await authFetch(`/api/v1/agents/${agentId}/export`);
+      const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/export`);
       if (!res.ok) {
         showNotification('Failed to export agent ledger.', 'error');
         return;
       }
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `cck-agent-${agentId}-export.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, `cck-agent-${agentId}-export.json`);
       showNotification('Exported agent receipts and audit ledger.', 'success');
     } catch {
       showNotification('Failed to export agent ledger.', 'error');
+    }
+  };
+
+  const handleExportReceipt = async (receiptId: string, format: 'html' | 'json') => {
+    try {
+      const res = await authFetch(`/api/v1/receipts/${encodeURIComponent(receiptId)}/export?format=${format}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to export receipt.', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      triggerBlobDownload(blob, `cck-decision-receipt-${receiptId}.${format}`);
+      showNotification(`Exported decision receipt (${format.toUpperCase()}).`, 'success');
+    } catch {
+      showNotification('Failed to export decision receipt.', 'error');
+    }
+  };
+
+  const handleExportAuditLedger = async () => {
+    try {
+      const res = await authFetch('/api/v1/audits/export');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to export audit ledger.', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      triggerBlobDownload(blob, 'cck-audit-ledger.json');
+      showNotification('Exported cryptographic audit ledger.', 'success');
+    } catch {
+      showNotification('Failed to export audit ledger.', 'error');
     }
   };
 
@@ -1572,6 +1791,13 @@ export default function App() {
         setNewProjectDesc('');
         showNotification(`Project created: ${created.name}`, 'success');
         fetchStatus();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        showNotification(errData.detail || errData.error || 'Failed to create project', 'error');
+        if (res.status === 402) {
+          setShowNewProjectModal(false);
+          setActiveSection('billing');
+        }
       }
     } catch {
       showNotification('Failed to create project', 'error');
@@ -1599,6 +1825,9 @@ export default function App() {
         setShowAddFactModal(false);
         fetchFacts();
         fetchStatus();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to save fact', 'error');
       }
     } catch {
       showNotification('Failed to save fact', 'error');
@@ -1622,6 +1851,9 @@ export default function App() {
         showNotification('Dependency precondition rule registered.', 'success');
         setShowAddDepModal(false);
         fetchDependencies(activeProjectId);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to register dependency', 'error');
       }
     } catch {
       showNotification('Failed to register dependency', 'error');
@@ -1636,13 +1868,16 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/scenarios/run', { method: 'POST' });
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setScenarioReport(data);
         showNotification(
           `Scenarios completed: ${data.passed}/${data.total} passed in ${data.duration_seconds}s.`,
           'success'
         );
         fetchStatus();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to execute test scenarios', 'error');
       }
     } catch {
       showNotification('Failed to execute test scenarios', 'error');
@@ -1659,8 +1894,11 @@ export default function App() {
     try {
       const res = await authFetch('/api/v1/audits/verify-chain');
       if (res.ok) {
-        const data = await res.json();
-        setChainVerify(data);
+        const data = await res.json().catch(() => null);
+        if (data) setChainVerify(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to verify cryptographic hash chain', 'error');
       }
     } catch {
       showNotification('Failed to verify cryptographic hash chain', 'error');
@@ -1674,7 +1912,7 @@ export default function App() {
   // -----------------------------------------------------------
   const handleResolveApproval = async (approvalId: string, approved: boolean) => {
     try {
-      const res = await authFetch(`/api/v1/approvals/${approvalId}/resolve`, {
+      const res = await authFetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
         method: 'POST',
         body: JSON.stringify({
           approved,
@@ -1691,6 +1929,9 @@ export default function App() {
         );
         fetchAudits();
         fetchStatus();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to resolve approval', 'error');
       }
     } catch {
       showNotification('Failed to resolve approval', 'error');
@@ -1708,10 +1949,14 @@ export default function App() {
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CCK-Console',
+        },
         body: JSON.stringify(authForm),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.user && data.token) {
         const nextUser = {
           userId: data.user.user_id,
@@ -1722,19 +1967,20 @@ export default function App() {
           sessionToken: String(data.token),
           authProvider: 'password' as const,
         };
-        localStorage.setItem('cck_user_session', JSON.stringify(nextUser));
+        localStorage.removeItem('cck_user_session');
+        resetTenantWorkspaceState();
         setCurrentUser(nextUser);
         setIsAuthenticated(true);
         setShowAuthModal(false);
         setAuthForm({ username: '', password: '', displayName: '' });
-        showNotification(`أهلاً بك ${nextUser.displayName}!`, 'success');
+        showNotification(`Welcome back, ${nextUser.displayName}!`, 'success');
       } else {
         const msg = data.detail || data.error || 'Authentication failed';
         setAuthError(msg);
         showNotification(msg, 'error');
       }
     } catch {
-      const msg = 'تعذر الاتصال بخادم المصادقة';
+      const msg = 'Unable to connect to authentication server';
       setAuthError(msg);
       showNotification(msg, 'error');
     } finally {
@@ -1756,7 +2002,7 @@ export default function App() {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setWebhookResult(data);
         showNotification(`Webhook ingested: ${data.entity_id}.${data.field_name} set to '${data.value}'!`, 'success');
         fetchFacts();
@@ -1764,8 +2010,8 @@ export default function App() {
         fetchAudits();
         fetchStatus();
       } else {
-        const err = await res.json();
-        showNotification(err.error || 'Webhook failed', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Webhook failed', 'error');
       }
     } catch {
       showNotification('Failed to send webhook', 'error');
@@ -1785,7 +2031,7 @@ export default function App() {
         body: JSON.stringify({ scenario_id: scenarioId }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setFailureLabResult(data);
         showNotification(`${data.title} executed: Causal continuity verified!`, 'success');
         fetchReceipts();
@@ -1793,8 +2039,8 @@ export default function App() {
         fetchFacts();
         fetchStatus();
       } else {
-        const err = await res.json();
-        showNotification(err.error || 'Failed to run failure lab scenario', 'error');
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to run failure lab scenario', 'error');
       }
     } catch {
       showNotification('Could not connect to CCK verification engine', 'error');
@@ -1813,9 +2059,12 @@ export default function App() {
         method: 'POST',
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setBenchmarkResult(data);
-        showNotification(`Benchmark completed: ${data.throughput_ops_per_sec.toLocaleString()} ops/sec with 0% false blocks!`, 'success');
+        showNotification(
+          `Benchmark completed: ${Number(data.throughput_ops_per_sec || 0).toLocaleString()} ops/sec with 0% false blocks!`,
+          'success'
+        );
       } else {
         showNotification('Benchmark execution failed', 'error');
       }
@@ -1836,6 +2085,7 @@ export default function App() {
 
   const navItems = [
     { id: 'overview' as NavSection, label: 'Platform Overview', icon: Activity },
+    { id: 'billing' as NavSection, label: 'Plans & Billing', icon: CreditCard, badge: entitlements?.is_pro ? 'PRO' : 'FREE' },
     { id: 'fact_intelligence' as NavSection, label: 'Fact Freshness & Change Radar', icon: Zap },
     { id: 'tool_mcp_gateway' as NavSection, label: 'Tool Drift & MCP Gateway', icon: Terminal },
     { id: 'secure_runtime' as NavSection, label: 'Secure Runtime & Data Guard', icon: Lock },
@@ -1883,7 +2133,7 @@ export default function App() {
           <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-600 via-indigo-600 to-emerald-500 flex items-center justify-center animate-pulse">
             <ShieldCheck className="w-5 h-5 text-white" />
           </div>
-          <span>جاري تجهيز بيئة العمل الآمنة...</span>
+          <span>Preparing your isolated workspace...</span>
         </div>
       </div>
     );
@@ -1926,10 +2176,10 @@ export default function App() {
 
               <div className="space-y-2 pt-2">
                 <h2 className="text-xl font-bold text-white leading-snug">
-                  حماية شاملة لقرارات وأفعال وكلاء الذكاء الاصطناعي
+                  End-to-End Decision Integrity for AI Agent Actions
                 </h2>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  سجّل الدخول للحصول على مساحة عمل خاصة ومعزولة تحفظ مشاريعك ووكلاءك ومفاتيح الربط وسندات القرار المشفرة في Firestore.
+                  Sign in to launch a private, tenant-isolated workspace that persists your projects, connected agents, scoped keys, and signed decision receipts.
                 </p>
               </div>
 
@@ -1948,13 +2198,13 @@ export default function App() {
                 </div>
                 <div className="flex items-center space-x-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Encrypted SHA-256 Decision Receipts</span>
+                  <span>Signed SHA-256 Decision Receipts</span>
                 </div>
               </div>
             </div>
 
             <div className="text-[11px] font-mono text-slate-400 pt-4 border-t border-slate-800/80">
-              Tenant Isolation • Scrypt + TimingSafe • Firestore Persistent
+              Tenant Isolation • Scrypt + TimingSafe • Firestore Sync Ready
             </div>
           </div>
 
@@ -1963,7 +2213,7 @@ export default function App() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-bold text-white">
-                  {authMode === 'login' ? 'تسجيل الدخول إلى حسابك' : 'إنشاء حساب جديد'}
+                  {authMode === 'login' ? 'Sign In to Your Account' : 'Create a New Account'}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {authMode === 'login'
@@ -1982,7 +2232,7 @@ export default function App() {
                     authMode === 'login' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  دخول
+                  Sign In
                 </button>
                 <button
                   type="button"
@@ -1994,7 +2244,7 @@ export default function App() {
                     authMode === 'register' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  حساب جديد
+                  Create Account
                 </button>
               </div>
             </div>
@@ -2019,7 +2269,7 @@ export default function App() {
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
               </svg>
-              <span>المتابعة بحساب Google (مزامنة فورية مع Firestore)</span>
+              <span>Continue with Google (Firestore Workspace Sync)</span>
             </button>
 
             <div className="relative">
@@ -2034,7 +2284,7 @@ export default function App() {
             <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
               {authMode === 'register' && (
                 <div>
-                  <label className="block font-medium mb-1 text-slate-300">الاسم الكامل | Display Name</label>
+                  <label className="block font-medium mb-1 text-slate-300">Display Name</label>
                   <input
                     type="text"
                     required
@@ -2047,7 +2297,7 @@ export default function App() {
               )}
 
               <div>
-                <label className="block font-medium mb-1 text-slate-300">اسم المستخدم أو البريد الإلكتروني | Email or Username</label>
+                <label className="block font-medium mb-1 text-slate-300">Email or Username</label>
                 <input
                   type="text"
                   required
@@ -2059,7 +2309,7 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block font-medium mb-1 text-slate-300">كلمة المرور | Password (min 6 chars)</label>
+                <label className="block font-medium mb-1 text-slate-300">Password (min 6 chars)</label>
                 <input
                   type="password"
                   required
@@ -2077,16 +2327,16 @@ export default function App() {
                 className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all disabled:opacity-50"
               >
                 {authLoading
-                  ? 'جاري التحقق...'
+                  ? 'Verifying...'
                   : authMode === 'login'
-                  ? 'تسجيل الدخول وفتح لوحة التحكم'
-                  : 'إنشاء مساحة العمل الخاصة بي'}
+                  ? 'Sign In & Open Console'
+                  : 'Create My Workspace'}
               </button>
             </form>
 
             <div className="pt-3 border-t border-slate-800 flex flex-col gap-2 text-xs">
               <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
-                <span className="text-slate-400 text-[11px]">تريد استكشاف المنصة فوراً دون إنشاء حساب؟</span>
+                <span className="text-slate-400 text-[11px]">Want to explore the platform without creating an account?</span>
                 <button
                   type="button"
                   disabled={authLoading}
@@ -2094,11 +2344,11 @@ export default function App() {
                   className="px-3.5 py-2 rounded-xl border border-indigo-500/40 bg-indigo-950/40 hover:bg-indigo-900/50 text-indigo-200 font-semibold text-xs transition-colors flex items-center space-x-1.5"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>تجربة سريعة في بيئة معزولة (Sandbox)</span>
+                  <span>Launch Isolated Sandbox</span>
                 </button>
               </div>
               <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
-                <span className="text-slate-400 text-[11px]">تحقق من سجل الثقة العام أو احصل على أداة الفحص الفوري بدون تسجيل:</span>
+                <span className="text-slate-400 text-[11px]">Inspect public MCP trust profiles or run CLI scanner without signing in:</span>
                 <button
                   type="button"
                   onClick={() => setShowPublicRegistry(true)}
@@ -2136,16 +2386,16 @@ export default function App() {
             <span className="leading-snug">
               {currentUser.authProvider === 'google' ? (
                 <>
-                  <strong className="text-white">مرحباً {currentUser.displayName}!</strong> بيئة العمل وقاعدة بيانات{' '}
-                  <strong className="text-emerald-300 font-mono">Firestore</strong> متصلة بحسابك ({currentUser.tenantId}). بياناتك ووكلائك محفوظة حصرياً لك.
+                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your workspace and{' '}
+                  <strong className="text-emerald-300 font-mono">Firestore</strong> sync are active for tenant ({currentUser.tenantId}).
                 </>
               ) : currentUser.authProvider === 'sandbox' ? (
                 <>
-                  ⚡ <strong className="text-white">وضع التجربة المعزول (Sandbox):</strong> تعمل الآن في مساحة عمل معزولة ({currentUser.tenantId}). يمكنك ربط حساب Google في أي وقت لحفظ بياناتك بشكل دائم.
+                  <strong className="text-white">Isolated Sandbox Mode:</strong> Running in tenant ({currentUser.tenantId}). Link a Google account anytime to persist across devices.
                 </>
               ) : (
                 <>
-                  <strong className="text-white">مرحباً {currentUser.displayName}!</strong> مساحة عملك المعزولة ({currentUser.tenantId}) نشطة ومحفوظة.
+                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your isolated workspace ({currentUser.tenantId}) is active and persisted.
                 </>
               )}
             </span>
@@ -2153,11 +2403,13 @@ export default function App() {
           <div className="flex items-center space-x-2 shrink-0">
             {currentUser.authProvider === 'sandbox' && (
               <button
+                type="button"
+                disabled={authLoading}
                 onClick={handleGoogleSignIn}
-                className="px-3 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-all"
+                className="px-3 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-all disabled:opacity-50"
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>ترقية لحساب دائم (Google)</span>
+                <span>Upgrade with Google</span>
               </button>
             )}
             <button
@@ -2165,7 +2417,7 @@ export default function App() {
               className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 font-mono text-[11px] font-semibold flex items-center space-x-1"
             >
               <Database className="w-3 h-3" />
-              <span>الحساب ({currentUser.role})</span>
+              <span>Account ({currentUser.role})</span>
             </button>
           </div>
         </div>
@@ -2208,6 +2460,7 @@ export default function App() {
             <span className={`text-xs ${textMuted}`}>Active Workspace:</span>
             <div className="relative">
               <select
+                aria-label="Active workspace project"
                 value={activeProjectId}
                 onChange={(e) => setActiveProjectId(e.target.value)}
                 className={`text-xs font-mono py-1.5 px-3 rounded-lg border appearance-none pr-8 font-medium cursor-pointer ${
@@ -2225,7 +2478,7 @@ export default function App() {
           </div>
 
           {/* Right Tools & User Session */}
-          <div className="flex items-center space-x-2 sm:space-x-3">
+          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
             {/* Live Engine Indicator */}
             <div
               className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-medium border font-mono ${
@@ -2238,9 +2491,26 @@ export default function App() {
             >
               <span className={`w-2 h-2 rounded-full ${isBackendLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
               <span className="text-[11px] hidden sm:inline">
-                {isBackendLive ? 'Live Engine (SQLite WAL)' : 'Connecting...'}
+                {isBackendLive ? 'Live Engine (JSON Store)' : 'Connecting...'}
               </span>
             </div>
+
+            {/* Current Plan & Upgrade Shortcut */}
+            <button
+              type="button"
+              onClick={() => setActiveSection('billing')}
+              className={`hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono font-semibold transition-colors ${
+                entitlements?.is_pro
+                  ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25'
+                  : isDark
+                  ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-cyan-500/60'
+                  : 'bg-slate-100 text-slate-800 border-slate-300 hover:border-cyan-500'
+              }`}
+              title="Manage Plan & Whop Billing"
+            >
+              <CreditCard className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{entitlements?.is_pro ? 'PRO' : 'FREE · Upgrade'}</span>
+            </button>
 
             {/* PWA Install Button */}
             <PWAInstallButton />
@@ -2252,6 +2522,7 @@ export default function App() {
                 isDark ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white' : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900'
               }`}
               title="Toggle Dark / Light Mode"
+              aria-label="Toggle Dark / Light Mode"
             >
               {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-indigo-600" />}
             </button>
@@ -2259,12 +2530,13 @@ export default function App() {
             {/* User Session */}
             <button
               onClick={() => setShowAuthModal(true)}
-              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
+              aria-label="Account and workspace profile"
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors min-w-0 ${
                 isDark ? 'bg-slate-800 border-slate-700 hover:border-slate-600 text-slate-200' : 'bg-slate-100 border-slate-300 hover:border-slate-400 text-slate-800'
               }`}
             >
-              <Users className="w-3.5 h-3.5 text-cyan-500" />
-              <span className="font-mono text-xs">{currentUser.username}</span>
+              <Users className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+              <span className="font-mono text-xs truncate max-w-[96px] sm:max-w-[180px]">{currentUser.username}</span>
             </button>
           </div>
         </div>
@@ -2370,7 +2642,7 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between text-[11px]">
                 <span className={textMuted}>Storage:</span>
-                <span className="font-mono text-[10px] text-emerald-400 font-medium">SQLite WAL</span>
+                <span className="font-mono text-[10px] text-emerald-400 font-medium">Durable JSON Store</span>
               </div>
             </div>
           </div>
@@ -2600,14 +2872,14 @@ export default function App() {
                             <td className="py-2.5 px-3 font-mono">
                               <span
                                 className={
-                                  a.verdict.risk_score >= 0.8
+                                  Number(a.verdict?.risk_score ?? 0) >= 0.8
                                     ? 'text-rose-400 font-bold'
-                                    : a.verdict.risk_score >= 0.5
+                                    : Number(a.verdict?.risk_score ?? 0) >= 0.5
                                     ? 'text-amber-400'
                                     : 'text-emerald-400'
                                 }
                               >
-                                {a.verdict.risk_score.toFixed(2)}
+                                {Number(a.verdict?.risk_score ?? 0).toFixed(2)}
                               </span>
                             </td>
                             <td className={`py-2.5 px-3 font-mono ${textMuted}`}>
@@ -2762,12 +3034,20 @@ export default function App() {
                             }),
                           });
                           if (res.ok) {
-                            const created = await res.json();
-                            const agt = created.agent || created;
-                            setAgents((prev) => [agt, ...prev]);
+                            const created = await res.json().catch(() => ({}));
+                            const agt: AgentItem = created.agent || created;
+                            setAgents((prev) => [agt, ...prev.filter((a) => a.agent_id !== agt.agent_id)]);
+                            saveUserAgent(agt.agent_id, agt as unknown as Record<string, unknown>).catch(() => {});
                             setPlaygroundAgent(agt);
                             setShowPlaygroundModal(true);
-                            showNotification('تم إنشاء الوكيل بنجاح وحفظه في Firestore وفتح مختبر الفحص والربط!', 'success');
+                            fetchStatus();
+                            showNotification('Demo agent created, synced to Firestore, and opened in the Live Playground!', 'success');
+                          } else {
+                            const err = await res.json().catch(() => ({}));
+                            showNotification(err.detail || err.error || 'Failed to create instant demo agent', 'error');
+                            if (res.status === 402) {
+                              setActiveSection('billing');
+                            }
                           }
                         } catch {
                           showNotification('Failed to create instant demo agent', 'error');
@@ -2776,7 +3056,7 @@ export default function App() {
                       className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-bold text-xs inline-flex items-center space-x-1.5 shadow-sm transition-colors"
                     >
                       <Sparkles className="w-4 h-4" />
-                      <span>إنشاء وكيل تجريبي فوري وتجربة المختبر (1-Click Demo Agent)</span>
+                      <span>1-Click Demo Agent &amp; Open Playground</span>
                     </button>
                   </div>
                 </div>
@@ -2851,7 +3131,7 @@ export default function App() {
                             title="Open Interactive Live Testing Playground & Code Generator"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
-                            <span>المختبر وأكواد الربط (Playground & SDK)</span>
+                            <span>Playground &amp; SDK</span>
                           </button>
                           <button
                             onClick={() => handleTestAgentGate(agent)}
@@ -3126,7 +3406,9 @@ export default function App() {
                       <div className="pt-2 flex flex-wrap items-center gap-2">
                         <button
                           onClick={() => {
-                            setSelectedReceiptModal(failureLabResult.after_drift.receipt);
+                            if (failureLabResult.after_drift?.receipt) {
+                              setSelectedReceiptModal(failureLabResult.after_drift.receipt);
+                            }
                           }}
                           className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
                         >
@@ -3134,15 +3416,16 @@ export default function App() {
                           <span>Inspect Decision Receipt #2</span>
                         </button>
 
-                        <a
-                          href={`/api/v1/receipts/${failureLabResult.after_drift.receipt?.receipt_id}/export?format=html`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Printable HTML Receipt</span>
-                        </a>
+                        {failureLabResult.after_drift?.receipt?.receipt_id && (
+                          <button
+                            type="button"
+                            onClick={() => handleExportReceipt(failureLabResult.after_drift.receipt.receipt_id, 'html')}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Printable HTML Receipt</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3233,23 +3516,22 @@ export default function App() {
                         >
                           Inspect Receipt
                         </button>
-                        <a
-                          href={`/api/v1/receipts/${rcpt.receipt_id}/export?format=html`}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => handleExportReceipt(rcpt.receipt_id, 'html')}
                           className={`p-2 rounded-lg border ${borderSubtle} hover:bg-slate-800 text-slate-300 text-xs`}
                           title="Print / HTML View"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                        </a>
-                        <a
-                          href={`/api/v1/receipts/${rcpt.receipt_id}/export?format=json`}
-                          download={`cck-decision-receipt-${rcpt.receipt_id}.json`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExportReceipt(rcpt.receipt_id, 'json')}
                           className={`p-2 rounded-lg border ${borderSubtle} hover:bg-slate-800 text-slate-300 text-xs`}
                           title="Download JSON"
                         >
                           <Download className="w-3.5 h-3.5" />
-                        </a>
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -3427,7 +3709,7 @@ export default function App() {
                     {
                       num: 'L7',
                       title: 'Multi-Tenancy & Enterprise Cloud',
-                      desc: 'Tenant workspace boundaries, durable SQLite WAL storage with automated migration path to PostgreSQL.',
+                      desc: 'Tenant workspace boundaries, durable file-backed persistence and Firestore sync with SQLite WAL / PostgreSQL runtime adapters.',
                     },
                   ].map((layer) => (
                     <div key={layer.num} className={`p-3.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
@@ -3530,7 +3812,11 @@ export default function App() {
                   <div className={`w-full max-w-md rounded-2xl border p-6 ${bgCard}`}>
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-bold text-base">Create New Workspace</h3>
-                      <button onClick={() => setShowNewProjectModal(false)} className="text-slate-400 hover:text-white">
+                      <button
+                        onClick={() => setShowNewProjectModal(false)}
+                        aria-label="Close modal"
+                        className="text-slate-400 hover:text-white"
+                      >
                         <X className="w-5 h-5" />
                       </button>
                     </div>
@@ -3893,9 +4179,9 @@ if (verdict.decision === 'ALLOW') {
                       Your Ingestion Endpoint URL:
                     </label>
                     <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex items-center justify-between border border-slate-800">
-                      <code>{typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id={activeProjectId}</code>
+                      <code>{typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id={encodeURIComponent(activeProjectId)}</code>
                       <button
-                        onClick={() => copyText(`${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id=${activeProjectId}`, 'url-webhook')}
+                        onClick={() => copyText(`${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id=${encodeURIComponent(activeProjectId)}`, 'url-webhook')}
                         className="p-1 rounded text-slate-400 hover:text-white"
                       >
                         {copiedId === 'url-webhook' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
@@ -4062,7 +4348,7 @@ if (verdict.decision === 'ALLOW') {
                       </div>
                       <div className="flex items-center space-x-2">
                         <span className="text-[10px] text-slate-400 truncate max-w-[200px]" title={e.payload_hash}>
-                          SHA-256: {e.payload_hash.slice(0, 16)}...
+                          SHA-256: {(e.payload_hash || '').slice(0, 16)}...
                         </span>
                         <button
                           onClick={() => copyText(e.payload_hash, e.evidence_id)}
@@ -4082,7 +4368,11 @@ if (verdict.decision === 'ALLOW') {
                   <div className={`w-full max-w-md rounded-2xl border p-6 ${bgCard}`}>
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-bold text-base">Record New Grounded Fact</h3>
-                      <button onClick={() => setShowAddFactModal(false)} className="text-slate-400 hover:text-white">
+                      <button
+                        onClick={() => setShowAddFactModal(false)}
+                        aria-label="Close modal"
+                        className="text-slate-400 hover:text-white"
+                      >
                         <X className="w-5 h-5" />
                       </button>
                     </div>
@@ -4225,7 +4515,11 @@ if (verdict.decision === 'ALLOW') {
                   <div className={`w-full max-w-md rounded-2xl border p-6 ${bgCard}`}>
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-bold text-base">Bind Dependency Precondition</h3>
-                      <button onClick={() => setShowAddDepModal(false)} className="text-slate-400 hover:text-white">
+                      <button
+                        onClick={() => setShowAddDepModal(false)}
+                        aria-label="Close modal"
+                        className="text-slate-400 hover:text-white"
+                      >
                         <X className="w-5 h-5" />
                       </button>
                     </div>
@@ -4466,7 +4760,7 @@ if (verdict.decision === 'ALLOW') {
 
                     <div className="flex items-center space-x-2 font-mono text-xs">
                       <span>Risk Score:</span>
-                      <span className="font-bold">{gateResult.riskScore.toFixed(2)} / 1.0</span>
+                      <span className="font-bold">{Number(gateResult.riskScore ?? 0).toFixed(2)} / 1.0</span>
                     </div>
                   </div>
 
@@ -4562,14 +4856,14 @@ if (verdict.decision === 'ALLOW') {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="/api/v1/audits/export"
-                    download="cck-audit-ledger.json"
+                  <button
+                    type="button"
+                    onClick={handleExportAuditLedger}
                     className={`px-3.5 py-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center space-x-1.5 shadow-xs shrink-0 transition-colors`}
                   >
                     <Download className="w-4 h-4 text-emerald-400" />
                     <span>Export Ledger (JSON)</span>
-                  </a>
+                  </button>
                   <button
                     onClick={handleVerifyChain}
                     disabled={verifyingChain}
@@ -4641,10 +4935,10 @@ if (verdict.decision === 'ALLOW') {
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-cyan-400" title={rec.action_hash}>
-                            {rec.action_hash.slice(0, 16)}...
+                            {(rec.action_hash || '').slice(0, 16)}...
                           </td>
                           <td className="py-2.5 px-3 text-slate-500" title={rec.previous_hash}>
-                            {rec.previous_hash.slice(0, 16)}...
+                            {(rec.previous_hash || '').slice(0, 16)}...
                           </td>
                           <td className="py-2.5 px-3 text-slate-300">{rec.execution_status}</td>
                           <td className={`py-2.5 px-3 ${textMuted}`}>
@@ -4696,7 +4990,7 @@ if (verdict.decision === 'ALLOW') {
                         <span className="text-rose-400">{scenarioReport.failed} Failed</span>
                       </div>
                       <div className={`text-[11px] ${textMuted} font-mono`}>
-                        Duration: {scenarioReport.duration_seconds.toFixed(2)}s • Total Tests: {scenarioReport.total}
+                        Duration: {Number(scenarioReport.duration_seconds || 0).toFixed(2)}s • Total Tests: {scenarioReport.total}
                       </div>
                     </div>
                   </div>
@@ -4744,21 +5038,25 @@ if (verdict.decision === 'ALLOW') {
                   <span>Diagnostics & System Health</span>
                 </h2>
                 <p className={`text-xs ${textMuted}`}>
-                  Core engine telemetry, SQLite WAL storage metrics, Pytest matrix, and execution connector probes
+                  Core engine telemetry, durable JSON persistence metrics, scenario verification matrix, and execution connector probes
                 </p>
               </div>
 
               {/* Internal Diagnostic Metrics Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono">
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
-                  <div className={textMuted}>Pytest Status</div>
-                  <div className="text-xl font-bold text-emerald-400 mt-1">105 / 105 PASS</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Automated test matrix</div>
+                  <div className={textMuted}>Scenario Suite Status</div>
+                  <div className="text-xl font-bold text-emerald-400 mt-1">
+                    {scenarioReport
+                      ? `${scenarioReport.passed} / ${scenarioReport.total} PASS`
+                      : `${scenarios.length} Scenarios Ready`}
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">Live Scenario Verification</div>
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Storage Engine</div>
-                  <div className="text-xl font-bold text-cyan-400 mt-1">SQLite WAL</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">cck.db active</div>
+                  <div className="text-xl font-bold text-cyan-400 mt-1">JSON Store</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">cck_storage.json active</div>
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Zero-Bypass Policy</div>
@@ -5051,6 +5349,25 @@ if (verdict.decision === 'ALLOW') {
               onNotification={showNotification}
             />
           )}
+
+          {activeSection === 'billing' && (
+            <BillingPricingView
+              isDark={isDark}
+              tenantId={currentUser.tenantId}
+              userRole={currentUser.role}
+              apiFetch={authFetch}
+              onNotification={showNotification}
+              onEntitlementsUpdated={(updated) => setEntitlements(updated)}
+              checkoutReturnNotice={checkoutReturnNotice}
+              onDismissCheckoutNotice={() => {
+                setCheckoutReturnNotice(null);
+                if (typeof window !== 'undefined' && window.history?.replaceState) {
+                  const cleanUrl = window.location.pathname;
+                  window.history.replaceState({}, '', cleanUrl);
+                }
+              }}
+            />
+          )}
         </main>
       </div>
 
@@ -5084,6 +5401,7 @@ if (verdict.decision === 'ALLOW') {
               </div>
               <button
                 onClick={() => setSelectedReceiptModal(null)}
+                aria-label="Close modal"
                 className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
               >
                 <X className="w-5 h-5" />
@@ -5111,20 +5429,20 @@ if (verdict.decision === 'ALLOW') {
               <div className={`p-3 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                 <div className={`text-[10px] font-mono ${textMuted} uppercase`}>Protected Action</div>
                 <div className="font-mono font-semibold text-slate-200 mt-0.5">
-                  {selectedReceiptModal.action.capability} &rarr; {selectedReceiptModal.action.target}
+                  {selectedReceiptModal.action?.capability || 'action.evaluate'} &rarr; {selectedReceiptModal.action?.target || 'resource'}
                 </div>
                 <div className={`text-[11px] font-mono ${textMuted} mt-1 truncate`}>
-                  Command: {selectedReceiptModal.action.command}
+                  Command: {selectedReceiptModal.action?.command || 'N/A'}
                 </div>
               </div>
 
               <div className={`p-3 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                 <div className={`text-[10px] font-mono ${textMuted} uppercase`}>Entity & Agent</div>
                 <div className="font-mono font-semibold text-slate-200 mt-0.5">
-                  {selectedReceiptModal.entity_id}
+                  {selectedReceiptModal.entity_id || 'N/A'}
                 </div>
                 <div className={`text-[11px] font-mono ${textMuted} mt-1`}>
-                  Agent: {selectedReceiptModal.agent_id} | Risk: {selectedReceiptModal.verdict.risk_score}
+                  Agent: {selectedReceiptModal.agent_id || 'N/A'} | Risk: {selectedReceiptModal.verdict?.risk_score ?? 0}
                 </div>
               </div>
             </div>
@@ -5133,9 +5451,9 @@ if (verdict.decision === 'ALLOW') {
             <div className="p-3.5 rounded-xl border border-slate-700 bg-slate-950 text-xs">
               <div className="text-[10px] font-mono uppercase text-slate-400 mb-1">Gate Verdict Reasoning</div>
               <p className="font-mono text-slate-200 leading-relaxed">
-                {selectedReceiptModal.verdict.reasoning}
+                {selectedReceiptModal.verdict?.reasoning || 'Decision evaluated against active CCK policies.'}
               </p>
-              {selectedReceiptModal.verdict.remediation_suggestions && (
+              {selectedReceiptModal.verdict?.remediation_suggestions && selectedReceiptModal.verdict.remediation_suggestions.length > 0 && (
                 <div className="mt-2 text-amber-300 font-mono text-[11px]">
                   &bull; Remediation: {selectedReceiptModal.verdict.remediation_suggestions[0]}
                 </div>
@@ -5146,7 +5464,7 @@ if (verdict.decision === 'ALLOW') {
             <div className="p-3 rounded-xl border border-slate-800 bg-slate-950/70 text-xs font-mono">
               <div className="text-[10px] uppercase text-slate-400 mb-1">Observed Facts Snapshot</div>
               <pre className="text-[11px] text-slate-300 overflow-x-auto m-0">
-                {JSON.stringify(selectedReceiptModal.relevant_facts, null, 2)}
+                {JSON.stringify(selectedReceiptModal.relevant_facts || [], null, 2)}
               </pre>
             </div>
 
@@ -5154,10 +5472,10 @@ if (verdict.decision === 'ALLOW') {
             <div className="p-3 rounded-xl border border-indigo-900/50 bg-indigo-950/20 text-xs font-mono space-y-1">
               <div className="text-[10px] uppercase text-indigo-400 font-bold">Cryptographic Audit Chain Reference</div>
               <div className="text-[11px] text-slate-300 truncate">
-                Action Hash: {selectedReceiptModal.audit_ref?.action_hash}
+                Action Hash: {selectedReceiptModal.audit_ref?.action_hash || 'Pending'}
               </div>
               <div className="text-[11px] text-slate-500 truncate">
-                Previous Hash: {selectedReceiptModal.audit_ref?.previous_hash}
+                Previous Hash: {selectedReceiptModal.audit_ref?.previous_hash || 'GENESIS'}
               </div>
               <div className="text-[10px] text-emerald-400 pt-1">
                 &bull; Immutable SHA-256 Hash Chain Verified
@@ -5167,28 +5485,31 @@ if (verdict.decision === 'ALLOW') {
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-700">
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={`/api/v1/receipts/${selectedReceiptModal.receipt_id}/export?format=html`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => handleExportReceipt(selectedReceiptModal.receipt_id, 'html')}
                   className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center space-x-1.5 transition-colors"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Printable HTML / PDF</span>
-                </a>
+                </button>
 
-                <a
-                  href={`/api/v1/receipts/${selectedReceiptModal.receipt_id}/export?format=json`}
-                  download={`cck-decision-receipt-${selectedReceiptModal.receipt_id}.json`}
+                <button
+                  type="button"
+                  onClick={() => handleExportReceipt(selectedReceiptModal.receipt_id, 'json')}
                   className={`px-3 py-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center space-x-1.5 transition-colors`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Export JSON</span>
-                </a>
+                </button>
 
                 <button
                   onClick={() => {
-                    const shareUrl = `${window.location.origin}/api/v1/receipts/${selectedReceiptModal.receipt_id}?share=true`;
+                    if (!selectedReceiptModal.shareable_token) {
+                      showNotification('Share token unavailable for this receipt.', 'error');
+                      return;
+                    }
+                    const shareUrl = `${window.location.origin}/api/v1/receipts/${encodeURIComponent(selectedReceiptModal.receipt_id)}?share=true&share_token=${encodeURIComponent(selectedReceiptModal.shareable_token)}`;
                     copyText(shareUrl, 'receipt-share-link');
                     showNotification('Receipt verification link copied to clipboard!', 'success');
                   }}
@@ -5230,6 +5551,7 @@ if (verdict.decision === 'ALLOW') {
                   setShowConnectAgentModal(false);
                   setOnboardingStep(1);
                 }}
+                aria-label="Close modal"
                 className="text-slate-400 hover:text-white"
               >
                 <X className="w-5 h-5" />
@@ -5328,7 +5650,10 @@ if (verdict.decision === 'ALLOW') {
                     min="5"
                     max="86400"
                     value={newAgentForm.freshness_ttl_seconds}
-                    onChange={(e) => setNewAgentForm({ ...newAgentForm, freshness_ttl_seconds: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setNewAgentForm({ ...newAgentForm, freshness_ttl_seconds: Number.isFinite(val) ? val : 300 });
+                    }}
                     className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-300'}`}
                   />
                   <p className="text-[10px] text-slate-400 mt-1">Actions relying on evidence older than this TTL will be rejected with a REVALIDATE verdict.</p>
@@ -5435,7 +5760,7 @@ if (verdict.decision === 'ALLOW') {
                   <button
                     onClick={() => {
                       const codeEl = document.getElementById('framework-code-block');
-                      if (codeEl) copyText(codeEl.innerText, 'code-block-copy');
+                      if (codeEl?.textContent) copyText(codeEl.textContent, 'code-block-copy');
                     }}
                     className="absolute top-2 right-2 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] flex items-center space-x-1"
                   >
@@ -5647,10 +5972,14 @@ await withCCKGuard(
               <div className="flex items-center space-x-2">
                 <Users className="w-5 h-5 text-cyan-400" />
                 <h3 className="font-bold text-base text-slate-100">
-                  {isAuthenticated ? 'ملف الحساب وبيئة العمل | Account Profile' : 'Developer Sign-In'}
+                  {isAuthenticated ? 'Account & Workspace Profile' : 'Developer Sign-In'}
                 </h3>
               </div>
-              <button onClick={() => setShowAuthModal(false)} className="text-slate-400 hover:text-white">
+              <button
+                onClick={() => setShowAuthModal(false)}
+                aria-label="Close modal"
+                className="text-slate-400 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -5688,11 +6017,12 @@ await withCCKGuard(
                 {currentUser.authProvider === 'sandbox' && (
                   <button
                     type="button"
+                    disabled={authLoading}
                     onClick={handleGoogleSignIn}
-                    className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center space-x-2 transition-colors"
+                    className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center space-x-2 transition-colors disabled:opacity-50"
                   >
                     <Users className="w-4 h-4" />
-                    <span>ربط بحساب Google للحفظ الدائم</span>
+                    <span>Link Google Account for Persistent Save</span>
                   </button>
                 )}
 
@@ -5702,7 +6032,7 @@ await withCCKGuard(
                   className="w-full py-2.5 rounded-xl border border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/50 text-rose-300 font-semibold text-xs flex items-center justify-center space-x-2 transition-colors"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>تسجيل الخروج | Sign Out</span>
+                  <span>Sign Out</span>
                 </button>
               </div>
             ) : (
@@ -5714,8 +6044,9 @@ await withCCKGuard(
                 {/* Google Sign In Button */}
                 <button
                   type="button"
+                  disabled={authLoading}
                   onClick={handleGoogleSignIn}
-                  className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100 font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-md transition-colors"
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100 font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-md transition-colors disabled:opacity-50"
                 >
                   <svg className="w-4 h-4" viewBox="0 0 24 24">
                     <path

@@ -5,11 +5,7 @@ import {
   CheckCircle2,
   RefreshCw,
   ShieldAlert,
-  ArrowRight,
-  Database,
   History,
-  FileText,
-  Clock,
 } from 'lucide-react';
 import type {
   ConflictRecord,
@@ -38,7 +34,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
   onRefresh,
   tenantId: _tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
@@ -46,20 +42,25 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
 }) => {
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecord | null>(null);
   const [resolving, setResolving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [strategy, setStrategy] = useState<'AUTHORITATIVE_SOURCE' | 'LATEST_WINS' | 'MANUAL_SUPERVISOR'>('AUTHORITATIVE_SOURCE');
   const [overrideValue, setOverrideValue] = useState('');
   const [supervisorNotes, setSupervisorNotes] = useState('Adjudicated by production supervisor via console');
 
-  const activeConflicts = conflicts.filter((c) => c.status === 'ACTIVE_CONFLICT');
-  const resolvedConflicts = conflicts.filter((c) => c.status === 'RESOLVED');
+  const safeConflicts = Array.isArray(conflicts) ? conflicts : [];
+  const safeFactHistory = Array.isArray(factHistory) ? factHistory : [];
+  const safeRevalidations = Array.isArray(revalidations) ? revalidations : [];
+
+  const activeConflicts = safeConflicts.filter((c) => c.status === 'ACTIVE_CONFLICT');
 
   const handleResolveConflict = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedConflict) return;
+    if (!selectedConflict || resolving) return;
     setResolving(true);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/conflicts/${selectedConflict.conflict_id}/resolve`, {
+      const res = await fetcher(`/api/v1/conflicts/${encodeURIComponent(selectedConflict.conflict_id)}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -69,12 +70,14 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
           note: supervisorNotes,
         }),
       });
-      if (res.ok) {
-        setSelectedConflict(null);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to resolve conflict (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to resolve conflict:', err);
+      setSelectedConflict(null);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to resolve conflict');
     } finally {
       setResolving(false);
     }
@@ -116,18 +119,31 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
           </div>
           <div className="flex items-center space-x-1.5">
             <span className="text-slate-400">Pending Revalidations:</span>
-            <span className={`px-2 py-0.5 rounded-full font-bold ${revalidations.length > 0 ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30' : 'bg-slate-800 text-slate-300'}`}>
-              {revalidations.length}
+            <span className={`px-2 py-0.5 rounded-full font-bold ${safeRevalidations.length > 0 ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30' : 'bg-slate-800 text-slate-300'}`}>
+              {safeRevalidations.length}
             </span>
           </div>
           <div className="flex items-center space-x-1.5">
             <span className="text-slate-400">Tracked Version Snapshots:</span>
             <span className="px-2 py-0.5 rounded-full font-bold bg-slate-800 text-slate-300 font-mono">
-              {factHistory.length}
+              {safeFactHistory.length}
             </span>
           </div>
         </div>
       </div>
+
+      {actionError && !selectedConflict && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-rose-300 hover:text-white font-semibold shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Active Conflicts Panel */}
       <div className={`rounded-2xl border overflow-hidden ${bgCard}`}>
@@ -160,8 +176,15 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
                   </div>
                   <button
                     onClick={() => {
+                      setActionError(null);
                       setSelectedConflict(c);
-                      setOverrideValue(String(c.conflicting_value));
+                      setOverrideValue(
+                        typeof c.conflicting_value === 'string'
+                          ? c.conflicting_value
+                          : c.conflicting_value !== undefined && c.conflicting_value !== null
+                          ? JSON.stringify(c.conflicting_value)
+                          : ''
+                      );
                     }}
                     className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors self-start sm:self-auto"
                   >
@@ -188,12 +211,12 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
       </div>
 
       {/* Pending Revalidation Notices */}
-      {revalidations.length > 0 && (
+      {safeRevalidations.length > 0 && (
         <div className={`rounded-2xl border overflow-hidden ${bgCard}`}>
           <div className="p-4 border-b border-slate-800 flex items-center justify-between">
             <h3 className="font-bold text-sm flex items-center space-x-2">
               <AlertTriangle className="w-4 h-4 text-cyan-400" />
-              <span>Pending Revalidation Notices ({revalidations.length})</span>
+              <span>Pending Revalidation Notices ({safeRevalidations.length})</span>
             </h3>
             <span className="text-[11px] font-mono text-slate-400">Automated Decision Invalidation</span>
           </div>
@@ -209,7 +232,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800 font-mono text-[11px]">
-                {revalidations.map((r) => (
+                {safeRevalidations.map((r) => (
                   <tr key={r.revalidation_id} className="hover:bg-slate-800/40 transition-colors">
                     <td className="py-3 px-4 font-bold text-cyan-300">{r.revalidation_id}</td>
                     <td className="py-3 px-4 text-amber-300">{r.fact_key}</td>
@@ -233,7 +256,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <h3 className="font-bold text-sm flex items-center space-x-2">
             <History className="w-4 h-4 text-cyan-400" />
-            <span>Fact Version History & Provenance Ledger ({factHistory.length})</span>
+            <span>Fact Version History & Provenance Ledger ({safeFactHistory.length})</span>
           </h3>
           <span className="text-[11px] font-mono text-slate-400">Cryptographic Version Auditing</span>
         </div>
@@ -252,14 +275,14 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 font-mono text-[11px]">
-              {factHistory.length === 0 ? (
+              {safeFactHistory.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-400 font-sans">
                     No version snapshots recorded yet. Updates to facts create immutable version entries.
                   </td>
                 </tr>
               ) : (
-                factHistory.map((h) => (
+                safeFactHistory.map((h) => (
                   <tr key={h.history_id} className="hover:bg-slate-800/40 transition-colors">
                     <td className="py-3 px-4 font-bold text-cyan-300">{h.entity_id}</td>
                     <td className="py-3 px-4 text-slate-300">{h.field_name}</td>
@@ -275,7 +298,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
                       {h.provenance?.payload_hash ? `${h.provenance.payload_hash.slice(0, 12)}...` : 'n/a'}
                     </td>
                     <td className="py-3 px-4 text-slate-400 text-[10px]">
-                      {new Date(h.observed_at).toLocaleTimeString()}
+                      {h.observed_at ? new Date(h.observed_at).toLocaleTimeString() : 'n/a'}
                     </td>
                   </tr>
                 ))
@@ -293,6 +316,11 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
             <p className={`text-xs ${textMuted}`}>
               Resolve conflicting observations on <span className="font-mono text-cyan-400">{selectedConflict.entity_id}.{selectedConflict.field_name}</span>.
             </p>
+            {actionError && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
+                {actionError}
+              </div>
+            )}
 
             <form onSubmit={handleResolveConflict} className="space-y-4 text-xs">
               <div>
@@ -370,7 +398,10 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
               <div className="flex justify-end space-x-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedConflict(null)}
+                  onClick={() => {
+                    setActionError(null);
+                    setSelectedConflict(null);
+                  }}
                   className={`px-3 py-2 rounded-xl border ${borderSubtle}`}
                 >
                   Cancel

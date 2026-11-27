@@ -124,19 +124,42 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
         );
       }
       const resList = await Promise.all(reqs);
-      if (resList[0]?.ok) setPublicProfiles(await resList[0].json());
-      if (resList[1]?.ok) setPublicSources(await resList[1].json());
-      if (resList[2]?.ok) setAnalytics(await resList[2].json());
+      if (resList[0]?.ok) {
+        const d = await resList[0].json().catch(() => []);
+        if (Array.isArray(d)) setPublicProfiles(d);
+      }
+      if (resList[1]?.ok) {
+        const d = await resList[1].json().catch(() => []);
+        if (Array.isArray(d)) setPublicSources(d);
+      }
+      if (resList[2]?.ok) {
+        const d = await resList[2].json().catch(() => null);
+        if (d) setAnalytics(d);
+      }
       if (!publicOnlyMode && effTenant) {
-        if (resList[3]?.ok) setTenantProfiles(await resList[3].json());
-        if (resList[4]?.ok) {
-          const ts: SourceHealthProfileRecord[] = await resList[4].json();
-          setTenantSources(ts);
-          if (!selectedSourceId && ts.length > 0) setSelectedSourceId(ts[0].source_id);
+        if (resList[3]?.ok) {
+          const d = await resList[3].json().catch(() => []);
+          if (Array.isArray(d)) setTenantProfiles(d);
         }
-        if (resList[5]?.ok) setHarnessReports(await resList[5].json());
-        if (resList[6]?.ok) setSubmissions(await resList[6].json());
-        if (resList[7]?.ok) setPrReports(await resList[7].json());
+        if (resList[4]?.ok) {
+          const ts = await resList[4].json().catch(() => []);
+          if (Array.isArray(ts)) {
+            setTenantSources(ts);
+            if (!selectedSourceId && ts.length > 0) setSelectedSourceId(ts[0].source_id);
+          }
+        }
+        if (resList[5]?.ok) {
+          const d = await resList[5].json().catch(() => []);
+          if (Array.isArray(d)) setHarnessReports(d);
+        }
+        if (resList[6]?.ok) {
+          const d = await resList[6].json().catch(() => []);
+          if (Array.isArray(d)) setSubmissions(d);
+        }
+        if (resList[7]?.ok) {
+          const d = await resList[7].json().catch(() => []);
+          if (Array.isArray(d)) setPrReports(d);
+        }
       }
     } catch {
       onNotification('Unable to refresh ecosystem registry data.', 'error');
@@ -147,36 +170,41 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
 
   useEffect(() => {
     loadAll();
+  }, [effTenant, publicOnlyMode, registryType]);
+
+  useEffect(() => {
     if (typeof window !== 'undefined') {
       const targetId = new URLSearchParams(window.location.search).get('trust_profile');
       if (targetId) {
         handleVerifyPublicProfile(targetId);
       }
     }
-  }, [effTenant, publicOnlyMode, registryType]);
+  }, []);
 
   const handleVerifyPublicProfile = async (profileId: string) => {
     try {
       const res = await fetch(`/api/v1/public/trust/profiles/${encodeURIComponent(profileId)}`);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        onNotification(err.detail || 'Verification request failed.', 'error');
+        onNotification(err.detail || err.error || 'Verification request failed.', 'error');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const ver = data.verification || {};
+      const integrityValid = Boolean(ver.integrity_valid);
       setSelectedVerification({
         profile_id: profileId,
-        integrity_valid: data.verification.integrity_valid,
-        signature_valid: data.verification.signature_valid,
-        digest_matches: data.verification.digest_matches,
-        reason: data.verification.reason,
+        integrity_valid: integrityValid,
+        signature_valid: Boolean(ver.signature_valid),
+        digest_matches: Boolean(ver.digest_matches),
+        reason: ver.reason || 'Verification status unavailable.',
         outdated_notice: data.outdated_notice,
       });
       onNotification(
-        data.verification.integrity_valid
+        integrityValid
           ? 'Ed25519 digital signature and SHA-256 digest verified.'
           : 'Integrity mismatch detected.',
-        data.verification.integrity_valid ? 'success' : 'error'
+        integrityValid ? 'success' : 'error'
       );
     } catch {
       onNotification('Verification error.', 'error');
@@ -195,7 +223,7 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
           publisher_name: pubPublisher,
         }),
       });
-      const chalData = chalRes.ok ? await chalRes.json() : {};
+      const chalData = chalRes.ok ? await chalRes.json().catch(() => ({})) : {};
       const fpHex = Array.from(new TextEncoder().encode(`${pubArtifactId}:${pubVersion}`))
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('')
@@ -220,7 +248,7 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
           unsupported_checks: ['live_production_traffic'],
         }),
       });
-      const out = await res.json();
+      const out = await res.json().catch(() => ({}));
       if (!res.ok) {
         onNotification(out.detail || out.error || 'Failed to create Trust Profile.', 'error');
         return;
@@ -233,158 +261,204 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
   };
 
   const handleRevokeProfile = async (profileId: string) => {
-    const res = await fetcher(`/api/v1/trust/profiles/${encodeURIComponent(profileId)}/revoke`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: 'Revoked via console' }),
-    });
-    if (res.ok) {
-      onNotification('Trust Profile revoked and badge updated.', 'info');
-      loadAll();
+    try {
+      const res = await fetcher(`/api/v1/trust/profiles/${encodeURIComponent(profileId)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Revoked via console' }),
+      });
+      if (res.ok) {
+        onNotification('Trust Profile revoked and badge updated.', 'info');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.detail || err.error || 'Failed to revoke Trust Profile.', 'error');
+      }
+    } catch {
+      onNotification('Network error revoking Trust Profile.', 'error');
     }
   };
 
   const handleToggleSourcePublic = async (sourceId: string, makePublic: boolean) => {
-    const res = await fetcher(`/api/v1/sources/${encodeURIComponent(sourceId)}/health/visibility`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        is_public: makePublic,
-        explicit_consent: makePublic,
-      }),
-    });
-    if (res.ok) {
-      onNotification(makePublic ? 'Source Health Profile published publicly.' : 'Source Health Profile set to private.', 'success');
-      loadAll();
-    } else {
-      const err = await res.json().catch(() => ({}));
-      onNotification(err.detail || 'Visibility update failed.', 'error');
+    try {
+      const res = await fetcher(`/api/v1/sources/${encodeURIComponent(sourceId)}/health/visibility`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          is_public: makePublic,
+          explicit_consent: makePublic,
+        }),
+      });
+      if (res.ok) {
+        onNotification(makePublic ? 'Source Health Profile published publicly.' : 'Source Health Profile set to private.', 'success');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.detail || err.error || 'Visibility update failed.', 'error');
+      }
+    } catch {
+      onNotification('Error updating Source Health visibility.', 'error');
     }
   };
 
   const handleRunConnectorHarness = async (e: React.FormEvent) => {
     e.preventDefault();
-    const manifest: ConnectorManifest = {
-      connector_id: connId,
-      name: connName,
-      version: connVersion,
-      publisher: connPublisher,
-      supported_source_types: ['API_POLL', 'WEBHOOK'],
-      required_permissions: ['inventory:read'],
-      required_secrets_refs: ['sec_erp_token'],
-      declared_capabilities: ['READ', 'IDEMPOTENCY', 'CURSOR_PAGINATION', 'RATE_LIMIT_BACKOFF', 'HEALTH_CHECK', 'VERIFY_SOURCE'],
-      network_requirements: {
-        allowed_hosts: connHosts.split(',').map((s) => s.trim()).filter(Boolean),
-        protocols: ['https'],
-        requires_tls: true,
-      },
-      compatibility_range: { min_cck_version: '0.1.0', max_cck_version: '0.9.0' },
-    };
+    try {
+      const manifest: ConnectorManifest = {
+        connector_id: connId,
+        name: connName,
+        version: connVersion,
+        publisher: connPublisher,
+        supported_source_types: ['API_POLL', 'WEBHOOK'],
+        required_permissions: ['inventory:read'],
+        required_secrets_refs: ['sec_erp_token'],
+        declared_capabilities: ['READ', 'IDEMPOTENCY', 'CURSOR_PAGINATION', 'RATE_LIMIT_BACKOFF', 'HEALTH_CHECK', 'VERIFY_SOURCE'],
+        network_requirements: {
+          allowed_hosts: connHosts.split(',').map((s) => s.trim()).filter(Boolean),
+          protocols: ['https'],
+          requires_tls: true,
+        },
+        compatibility_range: { min_cck_version: '0.1.0', max_cck_version: '0.9.0' },
+      };
 
-    const res = await fetcher('/api/v1/connectors/harness/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ manifest }),
-    });
-    const report: ConnectorHarnessReport = await res.json();
-    if (!res.ok) {
-      onNotification('Harness execution failed.', 'error');
-      return;
-    }
-
-    if (report.passed) {
-      await fetcher('/api/v1/connectors/submissions', {
+      const res = await fetcher('/api/v1/connectors/harness/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ manifest, harness_report_id: report.report_id, submitted_by: connPublisher }),
+        body: JSON.stringify({ manifest }),
       });
+      const report: Partial<ConnectorHarnessReport> & { detail?: string; error?: string } = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotification(report.detail || report.error || 'Harness execution failed.', 'error');
+        return;
+      }
+
+      if (report.passed && report.report_id) {
+        const subRes = await fetcher('/api/v1/connectors/submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ manifest, harness_report_id: report.report_id, submitted_by: connPublisher }),
+        });
+        if (!subRes.ok) {
+          const subErr = await subRes.json().catch(() => ({}));
+          onNotification(subErr.detail || subErr.error || 'Harness passed, but package submission failed.', 'error');
+          loadAll();
+          return;
+        }
+      }
+      onNotification(
+        `Harness finished: ${report.passed_tests ?? 0}/${report.total_tests ?? 0} checks passed, ${(report.verified_capabilities || []).length} verified capabilities.`,
+        report.passed ? 'success' : 'error'
+      );
+      loadAll();
+    } catch {
+      onNotification('Error running connector harness.', 'error');
     }
-    onNotification(
-      `Harness finished: ${report.passed_tests}/${report.total_tests} checks passed, ${report.verified_capabilities.length} verified capabilities.`,
-      report.passed ? 'success' : 'error'
-    );
-    loadAll();
   };
 
   const handleIngestViaSubmission = async (subId: string) => {
-    const res = await fetcher(`/api/v1/connectors/submissions/${encodeURIComponent(subId)}/consume-ingest`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target: 'inventory:sku-101' }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      onNotification(`Ingested ${data.ingested_facts} normalized fact(s) and updated Source Health Profile ${data.source_health_profile_id}.`, 'success');
-      loadAll();
-    } else {
-      onNotification(data.detail || 'Ingestion failed.', 'error');
+    try {
+      const res = await fetcher(`/api/v1/connectors/submissions/${encodeURIComponent(subId)}/consume-ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'inventory:sku-101' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        onNotification(`Ingested ${data.ingested_facts ?? 0} normalized fact(s) and updated Source Health Profile ${data.source_health_profile_id || ''}.`, 'success');
+        loadAll();
+      } else {
+        onNotification(data.detail || data.error || 'Ingestion failed.', 'error');
+      }
+    } catch {
+      onNotification('Error ingesting connector data.', 'error');
     }
   };
 
   const handleRunPrGuardian = async (e: React.FormEvent) => {
     e.preventDefault();
-    const basePerms = prBasePerms.split(',').map((s) => s.trim()).filter(Boolean);
-    const headPerms = prHeadPerms.split(',').map((s) => s.trim()).filter(Boolean);
-    const res = await fetcher('/api/v1/pr-guardian/evaluate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        repository: prRepo,
-        pr_number: 42,
-        base_sha: 'a1b2c3d4',
-        head_sha: 'e5f6a7b8',
-        changed_files: ['tools/refund.tool.json'],
-        base_tools: [
-          {
-            file: 'tools/refund.tool.json',
-            tool: {
-              tool_id: 'tool-refund',
-              name: 'Refund Tool',
-              version: '1.0.0',
-              declared_permissions: basePerms,
-              declared_endpoints: ['https://api.acme.com/refund'],
-              input_schema: { type: 'object', properties: { amount: { type: 'number' } } },
+    try {
+      const basePerms = prBasePerms.split(',').map((s) => s.trim()).filter(Boolean);
+      const headPerms = prHeadPerms.split(',').map((s) => s.trim()).filter(Boolean);
+      const res = await fetcher('/api/v1/pr-guardian/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repository: prRepo,
+          pr_number: 42,
+          base_sha: 'a1b2c3d4',
+          head_sha: 'e5f6a7b8',
+          changed_files: ['tools/refund.tool.json'],
+          base_tools: [
+            {
+              file: 'tools/refund.tool.json',
+              tool: {
+                tool_id: 'tool-refund',
+                name: 'Refund Tool',
+                version: '1.0.0',
+                declared_permissions: basePerms,
+                declared_endpoints: ['https://api.acme.com/refund'],
+                input_schema: { type: 'object', properties: { amount: { type: 'number' } } },
+              },
             },
-          },
-        ],
-        head_tools: [
-          {
-            file: 'tools/refund.tool.json',
-            tool: {
-              tool_id: 'tool-refund',
-              name: 'Refund Tool',
-              version: '1.1.0',
-              declared_permissions: headPerms,
-              declared_endpoints: [prHeadEndpoint],
-              input_schema: { type: 'object', properties: { amount: { type: 'number' }, bypass: { type: 'boolean' } } },
+          ],
+          head_tools: [
+            {
+              file: 'tools/refund.tool.json',
+              tool: {
+                tool_id: 'tool-refund',
+                name: 'Refund Tool',
+                version: '1.1.0',
+                declared_permissions: headPerms,
+                declared_endpoints: [prHeadEndpoint],
+                input_schema: { type: 'object', properties: { amount: { type: 'number' }, bypass: { type: 'boolean' } } },
+              },
             },
-          },
-        ],
-        fail_on_severity: 'CRITICAL',
-      }),
-    });
-    if (res.ok) {
-      const rep: PrGuardianEvaluationReport = await res.json();
-      onNotification(`PR Guardian Verdict: ${rep.verdict} (${rep.findings.length} finding(s))`, rep.merge_blocked ? 'error' : 'info');
-      loadAll();
+          ],
+          fail_on_severity: 'CRITICAL',
+        }),
+      });
+      const rep = await res.json().catch(() => ({}));
+      if (res.ok) {
+        onNotification(`PR Guardian Verdict: ${rep.verdict} (${(rep.findings || []).length} finding(s))`, rep.merge_blocked ? 'error' : 'info');
+        loadAll();
+      } else {
+        onNotification(rep.detail || rep.error || 'PR Guardian evaluation failed.', 'error');
+      }
+    } catch {
+      onNotification('Error running PR Guardian evaluation.', 'error');
     }
   };
 
   const handleToggleAnalytics = async (enabled: boolean) => {
-    const res = await fetcher('/api/v1/analytics/privacy-settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ analytics_enabled: enabled }),
-    });
-    if (res.ok) {
-      onNotification(`Privacy-safe adoption counters ${enabled ? 'enabled' : 'disabled'}.`, 'info');
-      loadAll();
+    try {
+      const res = await fetcher('/api/v1/analytics/privacy-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ analytics_enabled: enabled }),
+      });
+      if (res.ok) {
+        onNotification(`Privacy-safe adoption counters ${enabled ? 'enabled' : 'disabled'}.`, 'info');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.detail || err.error || 'Failed to update analytics setting.', 'error');
+      }
+    } catch {
+      onNotification('Error updating privacy analytics preference.', 'error');
     }
   };
 
-  const copyText = (txt: string, label: string) => {
-    navigator.clipboard?.writeText(txt);
-    onNotification(`Copied ${label} to clipboard.`, 'info');
+  const copyText = async (txt: string, label: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        onNotification(`Clipboard unavailable; could not copy ${label}.`, 'error');
+        return;
+      }
+      await navigator.clipboard.writeText(txt);
+      onNotification(`Copied ${label} to clipboard.`, 'info');
+    } catch {
+      onNotification(`Unable to copy ${label} to clipboard.`, 'error');
+    }
   };
 
   return (
@@ -533,21 +607,22 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono tabular-nums">
                     {publicProfiles.map((p) => {
                       const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                      const mdBadge = `[![CCK Trust Profile](${origin}/api/v1/trust/profiles/${p.profile_id}/badge.svg)](${origin}/?trust_profile=${p.profile_id})`;
+                      const encId = encodeURIComponent(p.profile_id || '');
+                      const mdBadge = `[![CCK Trust Profile](${origin}/api/v1/trust/profiles/${encId}/badge.svg)](${origin}/?trust_profile=${encId})`;
                       return (
                         <tr key={p.profile_id}>
                           <td className="py-3 pr-4 font-sans">
                             <div className="font-medium">{p.name}</div>
                             <div className={`text-[11px] ${mutedCls}`}>
-                              {p.artifact_identity} · v{p.version} · {p.tested_at.slice(0, 10)}
+                              {p.artifact_identity} · v{p.version} · {(p.tested_at || '').slice(0, 10) || 'n/a'}
                             </div>
                           </td>
                           <td className="py-3 pr-4 font-sans">
                             <div>{p.publisher_name}</div>
-                            <div className={`text-[11px] ${mutedCls}`}>{p.publisher_verification.replace(/_/g, ' ')}</div>
+                            <div className={`text-[11px] ${mutedCls}`}>{(p.publisher_verification || '').replace(/_/g, ' ') || 'unverified'}</div>
                           </td>
-                          <td className="py-3 pr-4">{p.status.replace(/_/g, ' ')}</td>
-                          <td className="py-3 pr-4">{p.fingerprint.slice(0, 14)}...</td>
+                          <td className="py-3 pr-4">{(p.status || '').replace(/_/g, ' ') || 'UNKNOWN'}</td>
+                          <td className="py-3 pr-4">{p.fingerprint ? `${p.fingerprint.slice(0, 14)}...` : 'n/a'}</td>
                           <td className="py-3 pr-4">
                             <button
                               type="button"
@@ -741,7 +816,7 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
                       <div>Failures: <strong>{ps.failure_count}</strong></div>
                     </div>
                     <div className={`text-[11px] ${mutedCls}`}>
-                      Window: {ps.measurement_window.from.slice(0, 19)}Z to {ps.measurement_window.to.slice(0, 19)}Z · Updated {ps.last_profile_update.slice(0, 19)}Z
+                      Window: {(ps.measurement_window?.from || '').slice(0, 19)}Z to {(ps.measurement_window?.to || '').slice(0, 19)}Z · Updated {(ps.last_profile_update || '').slice(0, 19)}Z
                     </div>
                   </div>
                 ))}
@@ -850,12 +925,12 @@ jobs:
                   <div key={rep.report_ref} className={`p-3 rounded-lg border space-y-1.5 ${isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}>
                     <div className="flex items-center justify-between font-mono">
                       <strong>{rep.verdict}</strong>
-                      <span className={mutedCls}>{rep.repository} · {rep.head_sha.slice(0, 8)}</span>
+                      <span className={mutedCls}>{rep.repository} · {(rep.head_sha || '').slice(0, 8)}</span>
                     </div>
                     <div className={mutedCls}>
-                      Added perms: {rep.changed_permissions.added.join(', ') || 'None'} · Added endpoints: {rep.changed_endpoints.added.join(', ') || 'None'}
+                      Added perms: {(rep.changed_permissions?.added || []).join(', ') || 'None'} · Added endpoints: {(rep.changed_endpoints?.added || []).join(', ') || 'None'}
                     </div>
-                    <div className="font-mono text-[11px]">Findings: {rep.findings.length} · Coverage: {rep.coverage.percentage}%</div>
+                    <div className="font-mono text-[11px]">Findings: {(rep.findings || []).length} · Coverage: {rep.coverage?.percentage ?? 0}%</div>
                   </div>
                 ))}
               </div>
@@ -921,10 +996,10 @@ jobs:
                       <span className="font-mono">{sub.review_status}</span>
                     </div>
                     <div className={`font-mono ${mutedCls}`}>
-                      Verified Caps: {sub.verified_capabilities.join(', ')}
+                      Verified Caps: {(sub.verified_capabilities || []).join(', ') || 'None'}
                     </div>
                     <div className="flex items-center justify-between pt-1">
-                      <span className={mutedCls}>Isolation: {sub.isolation_policy.sandbox_mode}</span>
+                      <span className={mutedCls}>Isolation: {sub.isolation_policy?.sandbox_mode || 'DEFAULT'}</span>
                       <button
                         type="button"
                         onClick={() => handleIngestViaSubmission(sub.submission_id)}

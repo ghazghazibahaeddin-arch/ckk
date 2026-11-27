@@ -49,8 +49,18 @@ export function createIsolatedInvocationContext(params: {
   maxPayloadBytes?: number;
   payloadObject?: unknown;
 }): { ok: true; handle: ActiveInvocationHandle } | { ok: false; error: string } {
-  const maxBytes = Math.max(1024, Math.min(2_000_000, params.maxPayloadBytes ?? 256_000));
-  const payloadSize = Buffer.byteLength(JSON.stringify(params.payloadObject ?? {}), 'utf8');
+  const rawMaxBytes = Number.isFinite(params.maxPayloadBytes) ? (params.maxPayloadBytes as number) : 256_000;
+  const maxBytes = Math.max(1024, Math.min(2_000_000, rawMaxBytes));
+  let payloadSerialized: string;
+  try {
+    payloadSerialized = JSON.stringify(params.payloadObject ?? {}) ?? '{}';
+  } catch {
+    return {
+      ok: false,
+      error: 'Per-Call Isolation BLOCKED: Input payload could not be serialized cleanly.',
+    };
+  }
+  const payloadSize = Buffer.byteLength(payloadSerialized, 'utf8');
   if (payloadSize > maxBytes) {
     return {
       ok: false,
@@ -59,7 +69,8 @@ export function createIsolatedInvocationContext(params: {
   }
 
   const invocationId = `icall-${crypto.randomUUID().slice(0, 10)}`;
-  const timeoutMs = Math.max(200, Math.min(30000, params.timeoutMs ?? 4000));
+  const rawTimeout = Number.isFinite(params.timeoutMs) ? (params.timeoutMs as number) : 4000;
+  const timeoutMs = Math.max(200, Math.min(30000, rawTimeout));
   const abortController = new AbortController();
   const volatileScratch = new Map<string, unknown>();
   const resolvedSecretsBuffer = new Map<string, string>();

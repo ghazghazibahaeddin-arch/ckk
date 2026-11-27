@@ -27,20 +27,30 @@ import {
 } from '../intelligence/connector_sdk.ts';
 import type { ConnectorManifest, ScanSeverity } from '../intelligence/types.ts';
 
+const BOOLEAN_FLAGS = new Set(['upload', 'help', 'version']);
+
 function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | boolean> } {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
+      const eqIdx = a.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = a.slice(2, eqIdx);
+        flags[key] = a.slice(eqIdx + 1);
+        continue;
+      }
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next && !next.startsWith('--')) {
+      if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith('--')) {
         flags[key] = next;
         i++;
       } else {
         flags[key] = true;
       }
+    } else if (a === '-h') {
+      flags.help = true;
     } else {
       positional.push(a);
     }
@@ -50,7 +60,12 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Record<string
 
 function renderHtmlReport(jsonReport: ReturnType<typeof scanLocalDirectory>): string {
   const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   const rows = jsonReport.findings
     .map(
       (f) =>
@@ -73,13 +88,13 @@ async function main() {
   const command = args[0];
   const { positional, flags } = parseArgs(args.slice(1));
 
-  if (!command || command === '--help' || command === 'help') {
+  if (!command || command === '--help' || command === '-h' || command === 'help' || flags.help === true) {
     console.log(
       [
         'CCK CLI — Decision Integrity Infrastructure',
         '',
         'Usage:',
-        '  cck scan [targetDir] [--format summary|json|sarif|html] [--out path] [--fail-on CRITICAL|HIGH|MEDIUM] [--upload --base-url URL]',
+        '  cck scan [targetDir] [--format summary|json|sarif|html] [--out path] [--fail-on CRITICAL|HIGH|MEDIUM|LOW] [--upload --base-url URL]',
         '  cck pr-guard --base-tools base.json --head-tools head.json [--repo owner/repo] [--fail-on CRITICAL|HIGH]',
         '  cck connector-test <manifest.json> [--out report.json]',
       ].join('\n')
@@ -90,7 +105,16 @@ async function main() {
   if (command === 'scan') {
     const target = positional[0] || '.';
     const format = String(flags.format || 'summary').toLowerCase();
-    const failOn = (String(flags['fail-on'] || 'HIGH').toUpperCase() as ScanSeverity) || 'HIGH';
+    if (!['summary', 'json', 'sarif', 'html'].includes(format)) {
+      console.error(`Invalid --format "${format}". Expected summary, json, sarif, or html.`);
+      process.exit(2);
+    }
+    const failOnRaw = String(flags['fail-on'] || 'HIGH').toUpperCase();
+    if (!['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(failOnRaw)) {
+      console.error(`Invalid --fail-on "${failOnRaw}". Expected CRITICAL, HIGH, MEDIUM, or LOW.`);
+      process.exit(2);
+    }
+    const failOn = failOnRaw as ScanSeverity;
     const doUpload = Boolean(flags.upload);
     const mode = doUpload ? 'UPLOAD_SANITIZED' : 'LOCAL';
 
@@ -104,7 +128,7 @@ async function main() {
     if (doUpload && typeof flags['base-url'] === 'string') {
       const sanitized = sanitizeScanReportForUpload(report);
       try {
-        const res = await fetch(`${flags['base-url'].replace(/\/$/, '')}/api/v1/scanner/reports`, {
+        const res = await fetch(`${flags['base-url'].replace(/\/+$/, '')}/api/v1/scanner/reports`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ report: sanitized, consent_upload: true }),
@@ -147,7 +171,11 @@ async function main() {
 
     let coverageOk = true;
     const readSnapshotList = (p?: string | boolean): PrToolSnapshotEntry[] => {
-      if (typeof p !== 'string') return [];
+      if (p === undefined) return [];
+      if (typeof p !== 'string' || !p.trim()) {
+        coverageOk = false;
+        return [];
+      }
       try {
         const raw = JSON.parse(fs.readFileSync(path.resolve(p), 'utf-8'));
         return Array.isArray(raw) ? raw : Array.isArray(raw.tools) ? raw.tools.map((t: Record<string, unknown>) => ({ file: p, tool: t })) : [];
@@ -159,12 +187,20 @@ async function main() {
 
     const baseTools = readSnapshotList(flags['base-tools']);
     const headTools = readSnapshotList(flags['head-tools']);
+    if (!flags['base-tools'] && !flags['head-tools'] && changedFiles.some((f) => /(mcp|tool|connector|cck\.config|policies)/i.test(f))) {
+      coverageOk = false;
+    }
+
+    const effectiveChangedFiles =
+      changedFiles.length > 0
+        ? changedFiles
+        : Array.from(new Set([...baseTools.map((b) => b.file), ...headTools.map((h) => h.file)]));
 
     const report = evaluatePullRequestGuardian({
       repository: repo,
       baseSha,
       headSha,
-      changedFiles: changedFiles.length > 0 ? changedFiles : [...baseTools.map((b) => b.file), ...headTools.map((h) => h.file)],
+      changedFiles: effectiveChangedFiles,
       baseTools,
       headTools,
       coverageAvailable: coverageOk,
@@ -188,7 +224,13 @@ async function main() {
       console.error('Usage: cck connector-test <manifest.json>');
       process.exit(2);
     }
-    const manifest = JSON.parse(fs.readFileSync(path.resolve(manifestPath), 'utf-8')) as ConnectorManifest;
+    let manifest: ConnectorManifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(path.resolve(manifestPath), 'utf-8')) as ConnectorManifest;
+    } catch (err: unknown) {
+      console.error(`Failed to load connector manifest "${manifestPath}": ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(2);
+    }
     const connector = createDeclarativeSdkConnector({ manifest });
     const report = await runConnectorTestHarness({ connector, tenantId: 'local_cli_harness' });
     const text = JSON.stringify(report, null, 2);

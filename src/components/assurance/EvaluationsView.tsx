@@ -3,16 +3,10 @@ import {
   Gauge,
   Play,
   RefreshCw,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
   Lock,
   Unlock,
   FileCheck,
-  Zap,
   TrendingUp,
-  Clock,
-  DollarSign,
 } from 'lucide-react';
 import type { SkillImpactReceiptRecord, SkillRecord } from '../../assurance/types';
 
@@ -35,15 +29,16 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
   onRefresh,
   tenantId: _tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
   borderSubtle,
 }) => {
   const [evaluatingSkillId, setEvaluatingSkillId] = useState<string | null>(null);
-  const [selectedSkillId, setSelectedSkillId] = useState<string>(skills[0]?.skill_id || 'skl-stripe-checkout');
+  const [selectedSkillId, setSelectedSkillId] = useState<string>(skills[0]?.skill_id || '');
   const [togglingReceiptId, setTogglingReceiptId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (skills.length > 0 && !skills.some((s) => s.skill_id === selectedSkillId)) {
@@ -52,30 +47,35 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
   }, [skills, selectedSkillId]);
 
   const handleRunEvaluation = async () => {
-    if (!selectedSkillId) return;
+    if (!selectedSkillId || evaluatingSkillId !== null) return;
     setEvaluatingSkillId(selectedSkillId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/skills/${selectedSkillId}/evaluate-impact`, {
+      const res = await fetcher(`/api/v1/skills/${encodeURIComponent(selectedSkillId)}/evaluate-impact`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task_name: 'payment_dispatch_benchmark', sampleSize: 20, iterations: 20 }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to run skill impact evaluation (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to run skill impact evaluation:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to run skill impact evaluation');
     } finally {
       setEvaluatingSkillId(null);
     }
   };
 
   const handleTogglePrivacy = async (receiptId: string, currentShareState: boolean) => {
+    if (!receiptId || togglingReceiptId !== null) return;
     setTogglingReceiptId(receiptId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/skills/impact-receipts/${receiptId}/privacy`, {
+      const res = await fetcher(`/api/v1/skills/impact-receipts/${encodeURIComponent(receiptId)}/privacy`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -83,11 +83,13 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
           allow_external_sharing: !currentShareState,
         }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to update privacy settings (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to update privacy:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update privacy settings');
     } finally {
       setTogglingReceiptId(null);
     }
@@ -137,14 +139,21 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
           </div>
           <button
             onClick={handleRunEvaluation}
-            disabled={evaluatingSkillId !== null}
-            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center justify-center space-x-2 transition-all shadow-xs"
+            disabled={evaluatingSkillId !== null || !selectedSkillId || skills.length === 0}
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center justify-center space-x-2 transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Play className="w-3.5 h-3.5" />
             <span>{evaluatingSkillId ? 'Executing Controlled Sandbox...' : 'Run Controlled Evaluation'}</span>
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
 
       {/* Impact Receipts List */}
       <div className="space-y-4">
@@ -158,19 +167,21 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
             No evaluation receipts generated yet. Run a controlled evaluation above to compute comparative performance metrics.
           </div>
         ) : (
-          receipts.map((r) => {
-            const receiptId = r.receipt_id || r.impact_receipt_id;
+          receipts.map((r, idx) => {
+            const receiptId = r.receipt_id || r.impact_receipt_id || `receipt-${idx}`;
             const hash = r.cryptographic_hash || r.tamper_hash || '';
             const sharingEnabled = Boolean(r.allow_external_sharing ?? r.privacy_config?.external_sharing_enabled);
-            const baselineSuccess = r.metrics.baseline?.success_rate ?? r.metrics.baseline_success_rate ?? 0.6;
-            const skillSuccess = r.metrics.with_skill?.success_rate ?? r.metrics.skill_success_rate ?? 0.85;
-            const baselineDuration = r.metrics.baseline?.average_duration_ms ?? r.metrics.baseline_avg_duration_ms ?? 340;
-            const skillDuration = r.metrics.with_skill?.average_duration_ms ?? r.metrics.skill_avg_duration_ms ?? 220;
-            const baselineViolations = r.metrics.baseline?.safety_violations ?? r.metrics.safety_violation_rate_baseline ?? 0;
-            const skillViolations = r.metrics.with_skill?.safety_violations ?? r.metrics.safety_violation_rate_skill ?? 0;
-            const relDiff = r.metrics.relative_improvement !== undefined
-              ? Math.round(r.metrics.relative_improvement * 100)
-              : Math.round(((skillSuccess - baselineSuccess) / (baselineSuccess || 1)) * 100);
+            const baselineSuccess = Number(r.metrics?.baseline?.success_rate ?? r.metrics?.baseline_success_rate ?? 0.6);
+            const skillSuccess = Number(r.metrics?.with_skill?.success_rate ?? r.metrics?.skill_success_rate ?? 0.85);
+            const baselineDuration = Number(r.metrics?.baseline?.average_duration_ms ?? r.metrics?.baseline_avg_duration_ms ?? 340);
+            const skillDuration = Number(r.metrics?.with_skill?.average_duration_ms ?? r.metrics?.skill_avg_duration_ms ?? 220);
+            const baselineViolations = Number(r.metrics?.baseline?.safety_violations ?? r.metrics?.safety_violation_rate_baseline ?? 0);
+            const skillViolations = Number(r.metrics?.with_skill?.safety_violations ?? r.metrics?.safety_violation_rate_skill ?? 0);
+            const relDiff = r.metrics?.relative_improvement !== undefined
+              ? Math.round(Number(r.metrics.relative_improvement) * 100)
+              : baselineSuccess > 0
+                ? Math.round(((skillSuccess - baselineSuccess) / baselineSuccess) * 100)
+                : 0;
 
             return (
               <div key={receiptId} className={`rounded-2xl border p-5 space-y-4 ${bgCard}`}>
@@ -247,7 +258,7 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
                   <div className="font-mono text-[10px] text-slate-400 flex items-center space-x-1">
                     <span>Cryptographic Receipt Hash:</span>
                     <span className="text-slate-300 truncate max-w-[180px]" title={hash}>
-                      {hash.slice(0, 16)}...
+                      {hash ? `${hash.slice(0, 16)}...` : 'n/a'}
                     </span>
                   </div>
 

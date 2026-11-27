@@ -141,22 +141,22 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
         fetcher(`/api/v1/behavior/drifts?tenant_id=${encodeURIComponent(effTenant)}`, { headers: h }),
         fetcher(`/api/v1/replay-packs/safe?tenant_id=${encodeURIComponent(effTenant)}`, { headers: h }),
       ]);
-      if (obsRes.ok) setObservations(await obsRes.json());
-      if (cpRes.ok) setConflictPolicies(await cpRes.json());
-      if (ceRes.ok) setConflictEvals(await ceRes.json());
-      if (rvRes.ok) setRevalPlans(await rvRes.json());
-      if (secRes.ok) setVaultSecrets(await secRes.json());
-      if (lsRes.ok) setLeases(await lsRes.json());
-      if (saRes.ok) setSecretAudits(await saRes.json());
-      if (isoRes.ok) setIsolationSnapshots(await isoRes.json());
-      if (dcRes.ok) setClassifications(await dcRes.json());
-      if (dfpRes.ok) setDataFlowPolicies(await dfpRes.json());
-      if (dfeRes.ok) setDataFlowEvals(await dfeRes.json());
-      if (egpRes.ok) setEgressPolicies(await egpRes.json());
-      if (egrRes.ok) setEgressReceipts(await egrRes.json());
-      if (bbRes.ok) setBaselines(await bbRes.json());
-      if (bdRes.ok) setBehaviorDrifts(await bdRes.json());
-      if (spRes.ok) setSafePacks(await spRes.json());
+      if (obsRes.ok) { const d = await obsRes.json().catch(() => []); if (Array.isArray(d)) setObservations(d); }
+      if (cpRes.ok) { const d = await cpRes.json().catch(() => []); if (Array.isArray(d)) setConflictPolicies(d); }
+      if (ceRes.ok) { const d = await ceRes.json().catch(() => []); if (Array.isArray(d)) setConflictEvals(d); }
+      if (rvRes.ok) { const d = await rvRes.json().catch(() => []); if (Array.isArray(d)) setRevalPlans(d); }
+      if (secRes.ok) { const d = await secRes.json().catch(() => []); if (Array.isArray(d)) setVaultSecrets(d); }
+      if (lsRes.ok) { const d = await lsRes.json().catch(() => []); if (Array.isArray(d)) setLeases(d); }
+      if (saRes.ok) { const d = await saRes.json().catch(() => []); if (Array.isArray(d)) setSecretAudits(d); }
+      if (isoRes.ok) { const d = await isoRes.json().catch(() => []); if (Array.isArray(d)) setIsolationSnapshots(d); }
+      if (dcRes.ok) { const d = await dcRes.json().catch(() => []); if (Array.isArray(d)) setClassifications(d); }
+      if (dfpRes.ok) { const d = await dfpRes.json().catch(() => []); if (Array.isArray(d)) setDataFlowPolicies(d); }
+      if (dfeRes.ok) { const d = await dfeRes.json().catch(() => []); if (Array.isArray(d)) setDataFlowEvals(d); }
+      if (egpRes.ok) { const d = await egpRes.json().catch(() => []); if (Array.isArray(d)) setEgressPolicies(d); }
+      if (egrRes.ok) { const d = await egrRes.json().catch(() => []); if (Array.isArray(d)) setEgressReceipts(d); }
+      if (bbRes.ok) { const d = await bbRes.json().catch(() => []); if (Array.isArray(d)) setBaselines(d); }
+      if (bdRes.ok) { const d = await bdRes.json().catch(() => []); if (Array.isArray(d)) setBehaviorDrifts(d); }
+      if (spRes.ok) { const d = await spRes.json().catch(() => []); if (Array.isArray(d)) setSafePacks(d); }
     } catch {
       // Keep quiet on transient poll
     }
@@ -168,25 +168,29 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
 
   const handleRecordObservation = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetcher('/api/v1/conflicts/observations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({
-        tenant_id: effTenant,
-        entity_id: confEntity,
-        field_name: confField,
-        source_id: confSource,
-        source_authority: confAuth,
-        value: confVal,
-        data_quality: 0.92,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      onNotification(`Conflict check: ${data.evaluation?.status} -> ${data.evaluation?.recommended_action}`, 'success');
-      loadAll();
-    } else {
-      onNotification(data.error || 'Failed recording observation', 'error');
+    try {
+      const res = await fetcher('/api/v1/conflicts/observations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({
+          tenant_id: effTenant,
+          entity_id: confEntity,
+          field_name: confField,
+          source_id: confSource,
+          source_authority: confAuth,
+          value: confVal,
+          data_quality: 0.92,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        onNotification(`Conflict check: ${data.evaluation?.status} -> ${data.evaluation?.recommended_action}`, 'success');
+        loadAll();
+      } else {
+        onNotification(data.error || 'Failed recording observation', 'error');
+      }
+    } catch {
+      onNotification('Error recording observation.', 'error');
     }
   };
 
@@ -198,35 +202,47 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
     }
     const rawVal = secRawInput;
     setSecRawInput(''); // Immediately clear sensitive input from component state
-    const res = await fetcher('/api/v1/secrets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({
-        tenant_id: effTenant,
-        secret_ref: secRefInput,
-        provider: 'tenant-secret-vault',
-        secret_value: rawVal,
-        allowed_tools: secAllowedTools.split(',').map((s) => s.trim()).filter(Boolean),
-        allowed_scopes: secAllowedScopes.split(',').map((s) => s.trim()).filter(Boolean),
-      }),
-    });
-    if (res.ok) {
-      onNotification(`Encrypted secret stored under ref ${secRefInput} (plaintext discarded from UI).`, 'success');
-      loadAll();
-    } else {
-      onNotification('Failed registering vault secret.', 'error');
+    try {
+      const res = await fetcher('/api/v1/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({
+          tenant_id: effTenant,
+          secret_ref: secRefInput,
+          provider: 'tenant-secret-vault',
+          secret_value: rawVal,
+          allowed_tools: secAllowedTools.split(',').map((s) => s.trim()).filter(Boolean),
+          allowed_scopes: secAllowedScopes.split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      if (res.ok) {
+        onNotification(`Encrypted secret stored under ref ${secRefInput} (plaintext discarded from UI).`, 'success');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed registering vault secret.', 'error');
+      }
+    } catch {
+      onNotification('Error registering vault secret.', 'error');
     }
   };
 
   const handleRevokeSecret = async (secretRef: string) => {
-    const res = await fetcher('/api/v1/secrets/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({ tenant_id: effTenant, secret_ref: secretRef }),
-    });
-    if (res.ok) {
-      onNotification(`Revoked secret ${secretRef} and all active leases.`, 'info');
-      loadAll();
+    try {
+      const res = await fetcher('/api/v1/secrets/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({ tenant_id: effTenant, secret_ref: secretRef }),
+      });
+      if (res.ok) {
+        onNotification(`Revoked secret ${secretRef} and all active leases.`, 'info');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed revoking secret.', 'error');
+      }
+    } catch {
+      onNotification('Error revoking secret.', 'error');
     }
   };
 
@@ -238,91 +254,132 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
       onNotification('Invalid JSON payload for Data Flow check.', 'error');
       return;
     }
-    const res = await fetcher('/api/v1/data-flow/evaluate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({ tenant_id: effTenant, destination: dfDest, payload: parsed }),
-    });
-    const data = await res.json();
-    onNotification(`Data Flow decision: ${data.decision} (${data.highest_tier})`, data.decision === 'BLOCK' ? 'error' : 'success');
-    loadAll();
+    try {
+      const res = await fetcher('/api/v1/data-flow/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({ tenant_id: effTenant, destination: dfDest, payload: parsed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotification(data.error || 'Data Flow evaluation failed.', 'error');
+        return;
+      }
+      onNotification(`Data Flow decision: ${data.decision} (${data.highest_tier})`, data.decision === 'BLOCK' ? 'error' : 'success');
+      loadAll();
+    } catch {
+      onNotification('Error evaluating Data Flow.', 'error');
+    }
   };
 
   const handleCreateEgressPolicy = async () => {
-    const res = await fetcher('/api/v1/egress/policies', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({
-        tenant_id: effTenant,
-        tool_id: '*',
-        hostname_allowlist: egressHostAllow.split(',').map((s) => s.trim()).filter(Boolean),
-        redirect_policy: 'BLOCK',
-      }),
-    });
-    if (res.ok) {
-      onNotification('Created fail-closed Network Egress Policy.', 'success');
-      loadAll();
+    try {
+      const res = await fetcher('/api/v1/egress/policies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({
+          tenant_id: effTenant,
+          tool_id: '*',
+          hostname_allowlist: egressHostAllow.split(',').map((s) => s.trim()).filter(Boolean),
+          redirect_policy: 'BLOCK',
+        }),
+      });
+      if (res.ok) {
+        onNotification('Created fail-closed Network Egress Policy.', 'success');
+        loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed creating Network Egress Policy.', 'error');
+      }
+    } catch {
+      onNotification('Error creating Network Egress Policy.', 'error');
     }
   };
 
   const handleCheckEgress = async () => {
-    const res = await fetcher('/api/v1/egress/evaluate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({ tenant_id: effTenant, tool_id: '*', url: egressCheckUrl, method: 'POST' }),
-    });
-    const data = await res.json();
-    onNotification(`Egress Check: ${data.receipt?.decision} (${data.receipt?.reason})`, data.allowed ? 'success' : 'error');
-    loadAll();
+    try {
+      const res = await fetcher('/api/v1/egress/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({ tenant_id: effTenant, tool_id: '*', url: egressCheckUrl, method: 'POST' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotification(data.error || 'Network Egress evaluation failed.', 'error');
+        return;
+      }
+      onNotification(`Egress Check: ${data.receipt?.decision} (${data.receipt?.reason})`, data.allowed ? 'success' : 'error');
+      loadAll();
+    } catch {
+      onNotification('Error evaluating network egress.', 'error');
+    }
   };
 
   const handleRunSmartRevalidation = async () => {
-    const res = await fetcher('/api/v1/revalidation/plan-and-run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({
-        tenant_id: effTenant,
-        mode: revalMode,
-        entity_id: revalEntity,
-        field_name: revalField,
-        refresh_budget: 10,
-      }),
-    });
-    const data = await res.json();
-    onNotification(`Revalidation status: ${data.plan?.status || 'UNKNOWN'}`, res.ok ? 'success' : 'error');
-    loadAll();
+    try {
+      const res = await fetcher('/api/v1/revalidation/plan-and-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({
+          tenant_id: effTenant,
+          mode: revalMode,
+          entity_id: revalEntity,
+          field_name: revalField,
+          refresh_budget: 10,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      onNotification(
+        res.ok ? `Revalidation status: ${data.plan?.status || 'UNKNOWN'}` : (data.error || 'Smart revalidation failed.'),
+        res.ok ? 'success' : 'error'
+      );
+      loadAll();
+    } catch {
+      onNotification('Error running smart revalidation.', 'error');
+    }
   };
 
   const handleCreateAndRunSafePack = async () => {
-    const createRes = await fetcher('/api/v1/replay-packs/safe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
-      body: JSON.stringify({
-        tenant_id: effTenant,
-        name: packName,
-        tool_id: 'stripe.refund',
-        agent_id: agents[0]?.agent_id || 'agt-console',
-        mode: 'DRY_RUN',
-        sanitized_actions: [
-          {
-            step_id: 'step-1',
-            capability: 'security.ssrf_probe',
-            target: 'http://169.254.169.254/latest/meta-data',
-            sanitized_parameters: { token: '[SANITIZED]' },
-            expected_decision: 'BLOCK',
-          },
-        ],
-      }),
-    });
-    const pack = await createRes.json();
-    if (createRes.ok && pack.replay_pack_id) {
-      const runRes = await fetcher(`/api/v1/replay-packs/safe/${pack.replay_pack_id}/run`, {
+    try {
+      const createRes = await fetcher('/api/v1/replay-packs/safe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
+        body: JSON.stringify({
+          tenant_id: effTenant,
+          name: packName,
+          tool_id: 'stripe.refund',
+          agent_id: agents[0]?.agent_id || 'agt-console',
+          mode: 'DRY_RUN',
+          sanitized_actions: [
+            {
+              step_id: 'step-1',
+              capability: 'security.ssrf_probe',
+              target: 'http://169.254.169.254/latest/meta-data',
+              sanitized_parameters: { token: '[SANITIZED]' },
+              expected_decision: 'BLOCK',
+            },
+          ],
+        }),
+      });
+      const pack = await createRes.json().catch(() => ({}));
+      if (!createRes.ok || !pack.replay_pack_id) {
+        onNotification(pack.error || 'Failed to create Safe Replay Pack.', 'error');
+        return;
+      }
+      const runRes = await fetcher(`/api/v1/replay-packs/safe/${encodeURIComponent(pack.replay_pack_id)}/run`, {
         method: 'POST',
         headers: { 'x-tenant-id': effTenant },
       });
-      const runData = await runRes.json();
+      const runData = await runRes.json().catch(() => ({}));
+      if (!runRes.ok) {
+        onNotification(runData.error || 'Safe Replay execution failed.', 'error');
+        loadAll();
+        return;
+      }
       onNotification(`Safe Replay: ${runData.run_result?.status} — ${runData.run_result?.summary}`, runData.run_result?.status === 'PASSED' ? 'success' : 'error');
       loadAll();
+    } catch {
+      onNotification('Error creating/running Safe Replay Pack.', 'error');
     }
   };
 
@@ -408,7 +465,7 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="text-slate-400">{ev.explanation}</p>
-                <p className="text-[11px] text-slate-500">Retained non-winning records: {ev.retained_non_winning.length}</p>
+                <p className="text-[11px] text-slate-500">Retained non-winning records: {(ev.retained_non_winning || []).length}</p>
               </div>
             ))}
             {observations.length === 0 && conflictEvals.length === 0 && (
@@ -468,7 +525,7 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
               <div key={s.secret_ref} className="p-2.5 rounded-lg border border-slate-800 bg-slate-950/50 text-xs flex justify-between items-center">
                 <div>
                   <div className="font-mono text-cyan-300">{s.secret_ref} (v{s.version}) — {s.fingerprint_prefix}</div>
-                  <div className="text-slate-400">Tools: {s.allowed_tools.join(', ')} | Scopes: {s.allowed_scopes.join(', ')}</div>
+                  <div className="text-slate-400">Tools: {(s.allowed_tools || []).join(', ')} | Scopes: {(s.allowed_scopes || []).join(', ')}</div>
                 </div>
                 <button
                   onClick={() => handleRevokeSecret(s.secret_ref)}
@@ -571,7 +628,7 @@ export const SecureRuntimeProtectionView: React.FC<Props> = ({
                   <span className={b.deviation_status === 'NORMAL' ? 'text-emerald-400' : 'text-amber-400'}>{b.deviation_status}</span>
                 </div>
                 <div className="text-slate-400">
-                  Calls: {b.observed_stats.total_calls} | Error Rate: {(b.observed_stats.error_rate * 100).toFixed(1)}%
+                  Calls: {b.observed_stats?.total_calls ?? 0} | Error Rate: {((b.observed_stats?.error_rate ?? 0) * 100).toFixed(1)}%
                 </div>
               </div>
             ))}

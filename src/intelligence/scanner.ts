@@ -369,11 +369,11 @@ export function scanLocalDirectory(params: {
   const fingerprints: ScanReport['tool_fingerprints'] = [];
   const filesScanned: string[] = [];
 
+  const rootIsFile = fs.existsSync(resolvedRoot) && fs.statSync(resolvedRoot).isFile();
+  const rootDirname = rootIsFile ? path.dirname(resolvedRoot) : resolvedRoot;
+
   for (const relFile of targetFiles) {
-    const absPath = path.join(
-      fs.statSync(resolvedRoot).isFile() ? path.dirname(resolvedRoot) : resolvedRoot,
-      fs.statSync(resolvedRoot).isFile() ? path.basename(resolvedRoot) : relFile
-    );
+    const absPath = rootIsFile ? resolvedRoot : path.join(rootDirname, relFile);
     let content = '';
     try {
       content = fs.readFileSync(absPath, 'utf-8');
@@ -467,6 +467,7 @@ export function scanLocalDirectory(params: {
   if (critical > 0) exitCode = 2;
   else if (high > 0 && (failOnSeverity === 'HIGH' || failOnSeverity === 'MEDIUM' || failOnSeverity === 'LOW')) exitCode = 1;
   else if (medium > 0 && (failOnSeverity === 'MEDIUM' || failOnSeverity === 'LOW')) exitCode = 1;
+  else if (low > 0 && failOnSeverity === 'LOW') exitCode = 1;
 
   const statusStatement =
     findings.filter((f) => f.severity !== 'INFO').length === 0
@@ -585,6 +586,9 @@ export function formatScanTerminalSummary(report: ScanReport): string {
     `Tool Fingerprints Computed: ${report.tool_fingerprints.length}`,
     `Summary: ${report.summary.status_statement}`,
   ];
+  for (const note of report.unscanned_summary || []) {
+    lines.push(`Coverage Note: ${note}`);
+  }
   for (const f of report.findings) {
     lines.push(`  [${f.severity}][${f.certainty}] ${f.rule_id} (${f.file}): ${f.title}`);
   }

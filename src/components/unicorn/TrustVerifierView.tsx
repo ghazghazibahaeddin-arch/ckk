@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Award, FileCheck2, ShieldAlert, CheckCircle2, Copy, Search } from 'lucide-react';
 import type { AgentTrustPassport, ReceiptProofVerification } from '../../assurance/unicorn_engine';
 
@@ -25,6 +25,7 @@ export const TrustVerifierView: React.FC<Props> = ({
   const [selectedAgentId, setSelectedAgentId] = useState(agents[0]?.agent_id || '');
   const [passport, setPassport] = useState<AgentTrustPassport | null>(null);
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const cardCls = isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-xs';
   const subCls = isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200';
@@ -43,8 +44,11 @@ export const TrustVerifierView: React.FC<Props> = ({
   const loadPassport = async (agentId: string) => {
     if (!agentId) return;
     try {
-      const res = await fetcher(`/api/v1/agents/${agentId}/passport`);
-      if (res.ok) setPassport(await res.json());
+      const res = await fetcher(`/api/v1/agents/${encodeURIComponent(agentId)}/passport`);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data) setPassport(data);
+      }
     } catch {
       // ignore
     }
@@ -54,13 +58,21 @@ export const TrustVerifierView: React.FC<Props> = ({
     if (selectedAgentId) loadPassport(selectedAgentId);
   }, [selectedAgentId, tenantId]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleVerifyReceipt = async (simulateTamper: boolean) => {
     if (!selectedReceiptId) {
-      onNotification('اختر إيصال قرار أو شغّل إجراء عبر Action Gate أولاً.', 'info');
+      onNotification('Select a decision receipt or run an action through the Action Gate first.', 'info');
       return;
     }
     try {
-      const res = await fetcher(`/api/v1/receipts/${selectedReceiptId}/verify-proof`, {
+      const res = await fetcher(`/api/v1/receipts/${encodeURIComponent(selectedReceiptId)}/verify-proof`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -74,17 +86,18 @@ export const TrustVerifierView: React.FC<Props> = ({
             : {}
         ),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data: ReceiptProofVerification = await res.json();
-        setVerification(data);
+        const ver = data as ReceiptProofVerification;
+        setVerification(ver);
         onNotification(
-          data.verified
+          ver.verified
             ? 'Signature VALID & Audit Hash Chain Verified.'
-            : `TAMPER DETECTED on fields: ${data.tampered_fields.join(', ')}`,
-          data.verified ? 'success' : 'error'
+            : `TAMPER DETECTED on fields: ${(ver.tampered_fields || []).join(', ')}`,
+          ver.verified ? 'success' : 'error'
         );
       } else {
-        onNotification('Receipt not found or inaccessible.', 'error');
+        onNotification(data.error || 'Receipt not found or inaccessible.', 'error');
       }
     } catch {
       onNotification('Error verifying cryptographic receipt.', 'error');
@@ -93,7 +106,7 @@ export const TrustVerifierView: React.FC<Props> = ({
 
   const liveOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const markdownBadge = passport
-    ? `[![CCK Verified ${passport.grade}](${liveOrigin}/api/v1/agents/${passport.agent_id}/badge.svg)](${liveOrigin})`
+    ? `[![CCK Verified ${passport.grade}](${liveOrigin}/api/v1/agents/${encodeURIComponent(passport.agent_id)}/badge.svg)](${liveOrigin})`
     : '';
 
   return (
@@ -104,7 +117,7 @@ export const TrustVerifierView: React.FC<Props> = ({
           <span>Cryptographic Receipt Verifier &amp; Agent Trust Passport</span>
         </h2>
         <p className="text-xs text-slate-400 mt-1">
-          تحقق رياضياً من صحة التوقيع المشفر HMAC-SHA256 لأي سند قرار وارتباطه بسلسلة التدقيق، واستخرج شهادة ثقة حية (Trust Passport) لوكلائك.
+          Cryptographically verify the HMAC-SHA256 signature and audit chain linkage for any decision receipt, and issue live Trust Passports for your agents.
         </p>
       </div>
 
@@ -113,12 +126,12 @@ export const TrustVerifierView: React.FC<Props> = ({
         <div className={`p-5 rounded-2xl border space-y-4 ${cardCls}`}>
           <h3 className="text-sm font-bold flex items-center gap-2">
             <FileCheck2 className="w-4 h-4 text-cyan-400" />
-            <span>المدقق التشفيري لسندات القرار (Zero-Trust Proof Verifier)</span>
+            <span>Zero-Trust Decision Receipt Proof Verifier</span>
           </h3>
 
           <div className="space-y-3 text-xs">
             <div>
-              <label className="block text-slate-400 mb-1">اختر إيصال قرار (Receipt ID)</label>
+              <label className="block text-slate-400 mb-1">Select Decision Receipt (Receipt ID)</label>
               {receipts.length > 0 ? (
                 <select
                   value={selectedReceiptId}
@@ -127,7 +140,7 @@ export const TrustVerifierView: React.FC<Props> = ({
                 >
                   {receipts.map((r) => (
                     <option key={r.receipt_id} value={r.receipt_id}>
-                      {r.receipt_id} · {r.status} · {r.action.capability}
+                      {r.receipt_id} · {r.status} · {r.action?.capability || 'action'}
                     </option>
                   ))}
                 </select>
@@ -148,14 +161,14 @@ export const TrustVerifierView: React.FC<Props> = ({
                 className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Search className="w-3.5 h-3.5" />
-                <span>تحقق من التوقيع والسلسلة</span>
+                <span>Verify Signature &amp; Chain</span>
               </button>
               <button
                 onClick={() => handleVerifyReceipt(true)}
                 className="py-2.5 px-3.5 rounded-xl border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 text-rose-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>محاكاة تزوير (Tamper Test)</span>
+                <span>Simulate Tamper Test</span>
               </button>
             </div>
           </div>
@@ -209,7 +222,7 @@ export const TrustVerifierView: React.FC<Props> = ({
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold flex items-center gap-2">
               <Award className="w-4 h-4 text-amber-400" />
-              <span>جواز موثوقية الوكيل (Agent Trust Passport)</span>
+              <span>Agent Trust Passport</span>
             </h3>
             {agents.length > 0 && (
               <select
@@ -227,7 +240,7 @@ export const TrustVerifierView: React.FC<Props> = ({
           </div>
 
           {!passport ? (
-            <div className="text-xs text-slate-400 py-8 text-center">سجّل وكيلاً لعرض جواز الموثوقية الحي والشارة الموثقة.</div>
+            <div className="text-xs text-slate-400 py-8 text-center">Register an agent to view its live Trust Passport and verification badge.</div>
           ) : (
             <div className="space-y-4">
               <div className={`p-4 rounded-xl border flex items-center justify-between gap-4 ${subCls}`}>
@@ -242,7 +255,7 @@ export const TrustVerifierView: React.FC<Props> = ({
                   </div>
                 </div>
                 <img
-                  src={`${liveOrigin}/api/v1/agents/${passport.agent_id}/badge.svg`}
+                  src={`${liveOrigin}/api/v1/agents/${encodeURIComponent(passport.agent_id)}/badge.svg`}
                   alt={`CCK Trust Badge ${passport.grade}`}
                   className="h-8 shrink-0"
                 />
@@ -250,21 +263,21 @@ export const TrustVerifierView: React.FC<Props> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">إجمالي التقييمات</div>
+                  <div className="text-[11px] text-slate-400">Total Evaluations</div>
                   <div className="text-base font-bold font-mono tabular-nums mt-1">{passport.total_evaluations}</div>
                 </div>
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">مخاطر تم منعها</div>
+                  <div className="text-[11px] text-slate-400">Risks Blocked</div>
                   <div className="text-base font-bold font-mono tabular-nums text-rose-400 mt-1">{passport.blocked_count}</div>
                 </div>
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">قيمة مالية محمية</div>
+                  <div className="text-[11px] text-slate-400">Value Protected</div>
                   <div className="text-base font-bold font-mono tabular-nums text-emerald-400 mt-1">
                     ${passport.estimated_usd_protected.toLocaleString()}
                   </div>
                 </div>
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">حوادث مفتوحة</div>
+                  <div className="text-[11px] text-slate-400">Open Incidents</div>
                   <div className="text-base font-bold font-mono tabular-nums mt-1">{passport.open_incidents}</div>
                 </div>
               </div>
@@ -273,15 +286,24 @@ export const TrustVerifierView: React.FC<Props> = ({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400 font-semibold">Embeddable Trust Badge (Markdown for GitHub / Docs)</span>
                   <button
-                    onClick={() => {
-                      navigator.clipboard?.writeText(markdownBadge);
-                      setCopiedMarkdown(true);
-                      setTimeout(() => setCopiedMarkdown(false), 2000);
+                    onClick={async () => {
+                      try {
+                        if (!navigator.clipboard?.writeText) {
+                          onNotification('Clipboard unavailable in this context.', 'error');
+                          return;
+                        }
+                        await navigator.clipboard.writeText(markdownBadge);
+                        setCopiedMarkdown(true);
+                        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                        copyTimerRef.current = window.setTimeout(() => setCopiedMarkdown(false), 2000);
+                      } catch {
+                        onNotification('Failed to copy Trust Badge Markdown.', 'error');
+                      }
                     }}
                     className="px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1"
                   >
                     <Copy className="w-3 h-3" />
-                    <span>{copiedMarkdown ? 'تم النسخ!' : 'نسخ'}</span>
+                    <span>{copiedMarkdown ? 'Copied!' : 'Copy'}</span>
                   </button>
                 </div>
                 <pre className="text-[11px] font-mono text-cyan-200 overflow-x-auto">{markdownBadge}</pre>

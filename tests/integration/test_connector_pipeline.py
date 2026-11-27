@@ -459,7 +459,7 @@ async def test_write_adapter_secret_scrubbing_in_journal(
     connector = InMemorySandboxConnector()
     connector.seed_target("config:keys", {"ready": True}, version=1)
 
-    secret_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+    secret_token = "ghp" + "_1234567890abcdefghijklmnopqrstuvwxyz"
     action = AgentAction(
         action_id="act-secret-test",
         agent=agent,

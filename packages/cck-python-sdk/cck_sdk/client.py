@@ -3,6 +3,7 @@
 import os
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import quote, quote_plus
 import httpx
 
 from cck_sdk.exceptions import CCKActionBlockedError, CCKConnectionError, CCKError
@@ -30,8 +31,8 @@ class CCKClient:
         self.base_url = (base_url or os.getenv("CCK_BASE_URL", "http://localhost:3000")).rstrip("/")
         self.api_key = api_key or os.getenv("CCK_API_KEY")
         self.tenant_id = tenant_id or os.getenv("CCK_TENANT_ID")
-        self.timeout = timeout
-        self.max_retries = max_retries
+        self.timeout = max(0.1, float(timeout))
+        self.max_retries = max(0, int(max_retries))
 
     def _get_headers(self) -> Dict[str, str]:
         headers = {
@@ -64,6 +65,8 @@ class CCKClient:
                         except Exception:
                             pass
                         raise CCKError(f"CCK API Error [HTTP {resp.status_code}]: {detail}")
+                    if resp.status_code == 204 or not resp.content:
+                        return {}
                     return resp.json()
             except CCKError:
                 raise
@@ -81,7 +84,7 @@ class CCKClient:
 
     def heartbeat(self, agent_id: str) -> Dict[str, Any]:
         """Send authenticated heartbeat for agent, transitioning it to CONNECTED."""
-        return self._request("POST", f"/api/v1/agents/{agent_id}/heartbeat")
+        return self._request("POST", f"/api/v1/agents/{quote(agent_id, safe='')}/heartbeat")
 
     def evaluate_action(self, action: AgentAction) -> ExecutionVerdict:
         """Evaluate an action against CCK Action Gate rules."""
@@ -115,17 +118,23 @@ class CCKClient:
             )
             for m in data.get("matched_policies", [])
         ]
+        raw_decision = data.get("decision", "BLOCK")
+        try:
+            decision = VerdictDecision(raw_decision)
+        except ValueError:
+            decision = VerdictDecision.BLOCK
         return ExecutionVerdict(
-            verdict_id=data.get("verdict_id", ""),
-            action_id=data.get("action_id", ""),
-            decision=VerdictDecision(data.get("decision", "BLOCK")),
-            risk_level=data.get("risk_level", "UNKNOWN"),
+            verdict_id=str(data.get("verdict_id") or ""),
+            action_id=str(data.get("action_id") or ""),
+            decision=decision,
+            risk_level=str(data.get("risk_level") or "UNKNOWN"),
             risk_score=float(data.get("risk_score", 1.0)),
-            reason=data.get("reason", ""),
+            reason=str(data.get("reason") or ""),
             matched_policies=matched,
-            remediation_suggestions=data.get("remediation_suggestions", []),
+            remediation_suggestions=data.get("remediation_suggestions", []) or [],
             evaluated_at=data.get("evaluated_at"),
             shadow_mode=bool(data.get("shadow_mode", False)),
+            receipt_id=data.get("receipt_id"),
         )
 
     def record_evidence(
@@ -302,14 +311,14 @@ class CCKClient:
 
     def run_safe_replay(self, replay_pack_id: str) -> Dict[str, Any]:
         """Execute a declarative sanitized safe replay pack in dry-run isolation."""
-        return self._request("POST", f"/api/v1/replay-packs/safe/{replay_pack_id}/run")
+        return self._request("POST", f"/api/v1/replay-packs/safe/{quote(replay_pack_id, safe='')}/run")
 
     def compute_source_health(self, source_id: str, is_public: Optional[bool] = None) -> Dict[str, Any]:
         """Compute live Source Health Profile from Change Radar & Freshness metrics."""
         payload: Dict[str, Any] = {}
         if is_public is not None:
             payload["is_public"] = is_public
-        return self._request("POST", f"/api/v1/sources/{source_id}/health/compute", json=payload)
+        return self._request("POST", f"/api/v1/sources/{quote(source_id, safe='')}/health/compute", json=payload)
 
     def run_connector_harness(self, manifest: Dict[str, Any], sample_items: Optional[list] = None) -> Dict[str, Any]:
         """Execute CCK 12-check Connector Test Harness against a connector manifest."""
@@ -325,24 +334,36 @@ class CCKClient:
 
     def search_trust_registry(self, query: str = "") -> list:
         """Discover verified MCP tools and connectors in the public CCK Trust Registry."""
-        suffix = f"?q={query}" if query else ""
+        suffix = f"?q={quote_plus(query)}" if query else ""
         return self._request("GET", f"/api/v1/trust/registry{suffix}")
 
-    def get_receipt(self, receipt_id: str) -> DecisionReceipt:
-        """Retrieve durable decision receipt."""
-        data = self._request("GET", f"/api/v1/receipts/{receipt_id}")
+    def get_receipt(self, receipt_id: str, share_token: Optional[str] = None) -> DecisionReceipt:
+        """Retrieve durable decision receipt (by auth or signed share token)."""
+        suffix = f"?share=true&share_token={quote_plus(share_token)}" if share_token else ""
+        data = self._request("GET", f"/api/v1/receipts/{quote(receipt_id, safe='')}{suffix}")
+        action = data.get("action") or {}
+        verdict = data.get("verdict") or {}
+        matched = data.get("matched_policies") or []
+        audit_ref = data.get("audit_ref") or {}
+        proof = data.get("proof") or {}
+        first_policy = matched[0] if isinstance(matched, list) and len(matched) > 0 and isinstance(matched[0], dict) else {}
+
         return DecisionReceipt(
-            receipt_id=data.get("receipt_id", ""),
-            action_id=data.get("action_id", ""),
-            decision=data.get("decision", ""),
-            agent_id=data.get("agent_id", ""),
-            tenant_id=data.get("tenant_id", ""),
-            project_id=data.get("project_id", ""),
-            capability=data.get("capability", ""),
-            target_resource=data.get("target_resource", ""),
-            risk_score=float(data.get("risk_score", 0.0)),
-            timestamp=data.get("timestamp", ""),
-            rule_name=data.get("rule_name", ""),
-            receipt_hash=data.get("receipt_hash", ""),
-            verified_chain_status=bool(data.get("verified_chain_status", False)),
+            receipt_id=str(data.get("receipt_id") or ""),
+            action_id=str(data.get("action_id") or ""),
+            decision=str(data.get("decision") or data.get("status") or verdict.get("decision") or ""),
+            agent_id=str(data.get("agent_id") or ""),
+            tenant_id=str(data.get("tenant_id") or ""),
+            project_id=str(data.get("project_id") or ""),
+            capability=str(data.get("capability") or action.get("capability") or ""),
+            target_resource=str(data.get("target_resource") or action.get("target") or ""),
+            risk_score=float(data.get("risk_score") if data.get("risk_score") is not None else verdict.get("risk_score", 0.0)),
+            timestamp=str(data.get("timestamp") or ""),
+            rule_name=str(data.get("rule_name") or first_policy.get("name") or first_policy.get("rule_id") or ""),
+            receipt_hash=str(data.get("receipt_hash") or proof.get("payload_digest") or audit_ref.get("action_hash") or ""),
+            verified_chain_status=bool(
+                data.get("verified_chain_status")
+                if data.get("verified_chain_status") is not None
+                else bool(audit_ref.get("action_hash") and (proof.get("hmac_signature") or audit_ref.get("audit_id")))
+            ),
         )

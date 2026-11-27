@@ -172,14 +172,16 @@ export async function dispatchUpstreamMcpTool(params: {
     };
   }
 
-  const maxAttempts = upstream.is_idempotent ? Math.max(1, Math.min(3, (upstream.max_retries || 0) + 1)) : 1;
-  const timeoutMs = Math.max(200, Math.min(30000, upstream.timeout_ms || 5000));
+  const maxRetries = Number.isFinite(upstream.max_retries) ? (upstream.max_retries as number) : 0;
+  const maxAttempts = upstream.is_idempotent ? Math.max(1, Math.min(3, maxRetries + 1)) : 1;
+  const rawTimeout = Number.isFinite(upstream.timeout_ms) && (upstream.timeout_ms as number) > 0 ? (upstream.timeout_ms as number) : 5000;
+  const timeoutMs = Math.max(200, Math.min(30000, rawTimeout));
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onParentAbort = () => controller.abort();
-    abortSignal?.addEventListener('abort', onParentAbort);
+    abortSignal?.addEventListener('abort', onParentAbort, { once: true });
 
     try {
       const headers: Record<string, string> = {
@@ -218,9 +220,6 @@ export async function dispatchUpstreamMcpTool(params: {
         allowLoopbackForTest: allowLoopback,
       });
 
-      clearTimeout(timer);
-      abortSignal?.removeEventListener('abort', onParentAbort);
-
       if (!egressOut.ok || !egressOut.response) {
         return {
           ok: false,
@@ -254,8 +253,6 @@ export async function dispatchUpstreamMcpTool(params: {
       }
       return { ok: true, status: 'SUCCEEDED', result: payload.result, egress_receipt: egressOut.receipt };
     } catch (err: unknown) {
-      clearTimeout(timer);
-      abortSignal?.removeEventListener('abort', onParentAbort);
       const isAbort = err instanceof Error && err.name === 'AbortError';
       if (abortSignal?.aborted) {
         return { ok: false, status: 'CANCELLED', error: 'MCP call cancelled by caller.' };
@@ -272,6 +269,9 @@ export async function dispatchUpstreamMcpTool(params: {
           ? err.message
           : 'Upstream MCP dispatch failure',
       };
+    } finally {
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onParentAbort);
     }
   }
 
@@ -503,8 +503,20 @@ export async function executeThroughMcpGateway(params: {
 
     // Stage 3: Permission Graph & Least Privilege (Feature 11) — strictly Fail-Closed in Gateway!
     const boundDelegation = params.delegationId
-      ? params.deps.delegations.find((d) => d.delegation_id === params.delegationId) || null
+      ? params.deps.delegations.find((d) => d.delegation_id === params.delegationId && d.tenant_id === params.tenantId) || null
       : null;
+    if (params.delegationId && !boundDelegation) {
+      const missingDelReason = `MCP Gateway BLOCKED: Delegation "${params.delegationId}" was not found within tenant "${params.tenantId}".`;
+      stages.push({
+        stage: 'PERMISSION_GRAPH',
+        status: 'FAIL',
+        detail: missingDelReason,
+      });
+      return finalizeBlocked('BLOCK', missingDelReason, {
+        toolId: effectiveToolId,
+        capability: effectiveCap,
+      });
+    }
     const permRes = evaluatePermissionGraph({
       tenantId: params.tenantId,
       agentId: params.agentId,
@@ -835,7 +847,15 @@ export async function executeThroughMcpGateway(params: {
     });
 
     // Stage 7: Physical Downstream MCP Tool Dispatch via Governed Egress Controller (Feature 16)
-    let dispatch: Awaited<ReturnType<typeof dispatchUpstreamMcpTool>>;
+    let dispatch: Awaited<ReturnType<typeof dispatchUpstreamMcpTool>> | undefined;
+    const onExternalAbort = () => activeContext.abortController.abort(params.abortSignal?.reason);
+    if (params.abortSignal) {
+      if (params.abortSignal.aborted) {
+        activeContext.abortController.abort(params.abortSignal.reason);
+      } else {
+        params.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     try {
       dispatch = await dispatchUpstreamMcpTool({
         upstream: candidateUpstream,
@@ -846,14 +866,18 @@ export async function executeThroughMcpGateway(params: {
         traceId,
         invocationId: activeContext.invocationId,
         ephemeralAuthToken,
-        abortSignal: params.abortSignal || activeContext.abortController.signal,
+        abortSignal: activeContext.abortController.signal,
         allowLoopback: params.allowLoopbackUpstream,
         egressPolicies: params.deps.egressPolicies || [],
         egressReceipts: params.deps.egressReceipts || [],
       });
     } finally {
+      params.abortSignal?.removeEventListener('abort', onExternalAbort);
       ephemeralAuthToken = undefined;
-      activeContext.teardown(params.abortSignal?.aborted ? 'TIMED_OUT_CLEANED' : 'COMPLETED_CLEANED');
+      const timedOut = Boolean(params.abortSignal?.aborted || activeContext.abortController.signal.aborted);
+      activeContext.teardown(
+        timedOut ? 'TIMED_OUT_CLEANED' : dispatch?.ok ? 'COMPLETED_CLEANED' : 'FAILED_CLEANED'
+      );
     }
 
     stages.push({

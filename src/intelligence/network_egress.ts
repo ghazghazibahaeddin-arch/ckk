@@ -23,29 +23,49 @@ import net from 'net';
 import type { EgressDecisionReceipt, NetworkEgressPolicyRecord } from './types.ts';
 
 function isPrivateOrReservedIp(ip: string): { isPrivate: boolean; isLoopback: boolean; isLinkLocal: boolean; isMetadata: boolean } {
-  const normalized = ip.trim().toLowerCase();
+  let normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = normalized.indexOf('%');
+  if (zoneIdx !== -1) {
+    normalized = normalized.slice(0, zoneIdx);
+  }
 
-  // Handle IPv4-mapped IPv6 like ::ffff:127.0.0.1
-  const v4 = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
+  // Handle IPv4-mapped IPv6 like ::ffff:127.0.0.1 or ::ffff:7f00:1
+  let v4Candidate = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
+  if (normalized.startsWith('::ffff:') && !net.isIPv4(v4Candidate)) {
+    const hexParts = v4Candidate.split(':');
+    if (hexParts.length === 2 && hexParts.every((h) => /^[0-9a-f]{1,4}$/.test(h))) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      v4Candidate = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    } else {
+      return { isPrivate: true, isLoopback: false, isLinkLocal: false, isMetadata: false };
+    }
+  }
 
-  if (net.isIPv4(v4)) {
-    const parts = v4.split('.').map(Number);
+  if (net.isIPv4(v4Candidate)) {
+    const parts = v4Candidate.split('.').map(Number);
     const [a, b] = parts;
-    const isLoopback = a === 127 || v4 === '0.0.0.0';
+    const isLoopback = a === 127 || a === 0;
     const isLinkLocal = a === 169 && b === 254;
-    const isMetadata = v4 === '169.254.169.254';
+    const isMetadata = v4Candidate === '169.254.169.254';
     const isPrivate =
       a === 10 ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127); // CGNAT 100.64/10
+      (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64/10
+      a >= 224; // Multicast & reserved 224.0.0.0/3
     return { isPrivate, isLoopback, isLinkLocal, isMetadata };
   }
 
   if (net.isIPv6(normalized)) {
-    const isLoopback = normalized === '::1' || normalized === '0:0:0:0:0:0:0:1';
-    const isLinkLocal = normalized.startsWith('fe80:');
-    const isPrivate = normalized.startsWith('fc') || normalized.startsWith('fd'); // ULA fc00::/7
+    const isLoopback =
+      normalized === '::1' ||
+      normalized === '0:0:0:0:0:0:0:1' ||
+      normalized === '::' ||
+      normalized === '0:0:0:0:0:0:0:0';
+    const isLinkLocal = /^fe[89ab][0-9a-f]:/i.test(normalized) || normalized === 'fe80::';
+    const isMulticast = /^ff[0-9a-f]{2}:/i.test(normalized);
+    const isPrivate = /^f[cd][0-9a-f]{2}:/i.test(normalized) || normalized.startsWith('fc') || normalized.startsWith('fd') || isMulticast;
     const isMetadata = normalized === 'fd00:ec2::254';
     return { isPrivate, isLoopback, isLinkLocal, isMetadata };
   }
@@ -112,7 +132,7 @@ export function createNetworkEgressPolicy(input: {
       allow_loopback_for_test: Boolean(input.allow_loopback_for_test),
     },
     redirect_policy: input.redirect_policy || 'BLOCK',
-    max_redirects: Math.max(0, Math.min(5, input.max_redirects ?? 2)),
+    max_redirects: Math.max(0, Math.min(5, Number.isFinite(input.max_redirects) ? (input.max_redirects as number) : 2)),
     method_policy: (input.method_policy || ['POST', 'GET']).map((m) => m.toUpperCase()),
     destination_risk_policy: {
       require_tls_in_prod: input.require_tls_in_prod !== false,
@@ -191,7 +211,7 @@ export async function evaluateNetworkEgress(params: {
   }
 
   const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const port = parsed.port ? Number(parsed.port) : protocol === 'https' ? 443 : protocol === 'http' ? 80 : 0;
 
   const matchedPolicy = selectEgressPolicy({
@@ -234,7 +254,7 @@ export async function evaluateNetworkEgress(params: {
     }
     const effectiveAllowLoopback = Boolean(params.allowLoopbackForTest || matchedPolicy.ip_rules.allow_loopback_for_test);
     if (!matchedPolicy.protocol_rules.includes(protocol as 'https' | 'http')) {
-      const isLocalTestHost = hostname === '127.0.0.1' || hostname === 'localhost';
+      const isLocalTestHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
       if (!(effectiveAllowLoopback && isLocalTestHost && protocol === 'http')) {
         return blockWith(`Egress BLOCKED: Protocol "${protocol}" prohibited by egress policy ${matchedPolicy.egress_policy_id}.`);
       }
@@ -258,7 +278,7 @@ export async function evaluateNetworkEgress(params: {
     }
   } else {
     // Baseline default guard even if no explicit policy exists
-    if (hostname.includes('metadata.google.internal') || hostname.endsWith('.internal')) {
+    if (hostname === 'metadata.google.internal' || hostname.endsWith('.metadata.google.internal') || hostname.endsWith('.internal') || hostname.endsWith('.local')) {
       return blockWith(`Egress BLOCKED: Internal/metadata hostname "${hostname}" is forbidden.`);
     }
   }
@@ -276,6 +296,9 @@ export async function evaluateNetworkEgress(params: {
       } else {
         const lookups = await dns.lookup(hostname, { all: true });
         resolvedIps = lookups.map((l) => l.address);
+      }
+      if (!Array.isArray(resolvedIps) || resolvedIps.length === 0) {
+        return blockWith(`Egress BLOCKED (Fail-Closed): DNS resolution returned no addresses for "${hostname}".`);
       }
     } catch {
       return blockWith(`Egress BLOCKED (Fail-Closed): DNS resolution failed for "${hostname}".`);
@@ -393,7 +416,17 @@ export async function governedEgressFetch(params: {
           error: `Egress BLOCKED: Upstream returned ${resp.status} redirect without valid Location header.`,
         };
       }
-      const nextUrl = new URL(location, currentUrl).toString();
+      let parsedNext: URL;
+      try {
+        parsedNext = new URL(location, currentUrl);
+      } catch {
+        return {
+          ok: false,
+          receipt: initialCheck.receipt,
+          error: `Egress BLOCKED: Upstream returned invalid redirect Location "${location}".`,
+        };
+      }
+      const nextUrl = parsedNext.toString();
       hops.push(nextUrl);
 
       if (initialCheck.policy?.redirect_policy !== 'VALIDATE_HOPS' || hopCount >= maxRedirects) {
@@ -403,10 +436,10 @@ export async function governedEgressFetch(params: {
           tool_id: params.toolId,
           agent_id: params.agentId,
           destination_url: nextUrl,
-          hostname: new URL(nextUrl).hostname,
+          hostname: parsedNext.hostname.replace(/^\[|\]$/g, ''),
           resolved_ips: [],
-          port: 0,
-          protocol: new URL(nextUrl).protocol.replace(/:$/, ''),
+          port: parsedNext.port ? Number(parsedNext.port) : 0,
+          protocol: parsedNext.protocol.replace(/:$/, ''),
           method: params.method || 'POST',
           redirect_hops: [...hops],
           decision: 'BLOCK',

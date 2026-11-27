@@ -94,9 +94,10 @@ export function computeSourceHealthProfile(params: {
     existingProfile,
     isPublic,
     consentGrantedBy,
-    minSampleThreshold = DEFAULT_MIN_SAMPLE_SIZE,
+    minSampleThreshold: rawMinSampleThreshold = DEFAULT_MIN_SAMPLE_SIZE,
     nowMs = Date.now(),
   } = params;
+  const minSampleThreshold = Math.max(1, Number.isFinite(rawMinSampleThreshold) ? rawMinSampleThreshold : DEFAULT_MIN_SAMPLE_SIZE);
 
   const nowIso = new Date(nowMs).toISOString();
   const sourceEvents = events.filter(
@@ -120,7 +121,6 @@ export function computeSourceHealthProfile(params: {
   const failedFromPlans = sourcePlans.reduce((acc, p) => acc + p.failed_facts.length, 0);
   const refreshedFromPlans = sourcePlans.reduce((acc, p) => acc + p.refreshed_facts.length, 0);
 
-  const successCount = appliedEvents.length + refreshedFromPlans + (source.last_success_at ? 1 : 0);
   const failureCount = sourceFailures.length + failedFromPlans + source.consecutive_failures;
   const totalVerifications = appliedEvents.length + sourceFailures.length + refreshedFromPlans + failedFromPlans;
   const sampleSize = Math.max(totalVerifications, sourceFacts.length);
@@ -246,13 +246,15 @@ export function computeSourceHealthProfile(params: {
           excluded: 'Outage periods with zero delivered events',
         });
 
+  const meanIntervalSec =
+    intervalsSec.length > 0
+      ? Number((intervalsSec.reduce((a, b) => a + b, 0) / intervalsSec.length).toFixed(2))
+      : null;
   const observedInterval: SourceMetricMethodology =
-    intervalsSec.length >= minSampleThreshold - 1 && sufficient
+    intervalsSec.length >= minSampleThreshold - 1 && sufficient && meanIntervalSec !== null
       ? {
-          value: Number(
-            (intervalsSec.reduce((a, b) => a + b, 0) / intervalsSec.length).toFixed(2)
-          ),
-          display: `${Number((intervalsSec.reduce((a, b) => a + b, 0) / intervalsSec.length).toFixed(2))}s`,
+          value: meanIntervalSec,
+          display: `${meanIntervalSec}s`,
           unit: 'seconds',
           calculation_method: 'Mean inter-arrival interval between consecutive applied verification events',
           sample_size: intervalsSec.length,
@@ -376,7 +378,7 @@ export function computeSourceHealthProfile(params: {
     data_coverage: {
       entities_covered: uniqueEntities.size,
       fields_covered: uniqueFields.size,
-      events_applied: appliedEvents.length + (successCount > appliedEvents.length ? 0 : 0),
+      events_applied: appliedEvents.length,
       events_failed: sourceFailures.length + failedFromPlans,
     },
     metrics: {

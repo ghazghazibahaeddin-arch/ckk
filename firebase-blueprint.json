@@ -9,7 +9,7 @@
         "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 254 },
         "displayName": { "type": "string", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["developer", "operator"] },
+        "role": { "type": "string", "enum": ["developer", "operator", "supervisor"] },
         "tenant_id": { "type": "string", "maxLength": 140 },
         "created_at": { "type": "string", "maxLength": 64 }
       },

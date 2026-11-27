@@ -142,6 +142,12 @@ class CCKControlPlane:
         """List current policy rules."""
         return await self.storage.list_policies(active_only=active_only)
 
+    async def save_policy(self, policy: PolicyRule) -> None:
+        """Persist a policy rule and refresh active PolicyEngine rules."""
+        await self.storage.save_policy(policy)
+        all_policies = await self.storage.list_policies(active_only=False)
+        self.policy_engine.set_policies(all_policies)
+
     async def list_audits(self, limit: int = 50, offset: int = 0) -> list[AuditRecord]:
         """List audit ledger entries."""
         return await self.storage.list_audits(limit=limit, offset=offset)

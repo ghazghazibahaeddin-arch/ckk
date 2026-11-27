@@ -9,10 +9,11 @@
 
 import * as readline from 'readline';
 
-const CCK_BASE_URL = (process.env.CCK_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const CCK_BASE_URL = (process.env.CCK_BASE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
 const CCK_API_KEY = process.env.CCK_API_KEY || '';
 const CCK_SESSION_TOKEN = process.env.CCK_SESSION_TOKEN || '';
-const REQUEST_TIMEOUT_MS = Math.max(500, Number(process.env.CCK_MCP_TIMEOUT_MS || 8000));
+const _parsedTimeout = Number(process.env.CCK_MCP_TIMEOUT_MS);
+const REQUEST_TIMEOUT_MS = Math.max(500, Number.isFinite(_parsedTimeout) && _parsedTimeout > 0 ? _parsedTimeout : 8000);
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -43,12 +44,23 @@ async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Pr
       body: JSON.stringify(reqObj),
       signal: controller.signal,
     });
-    clearTimeout(timer);
 
-    const payload = (await res.json()) as Record<string, unknown>;
-    return payload;
+    const rawText = await res.text();
+    let payload: Record<string, unknown> | null = null;
+    if (rawText) {
+      try {
+        payload = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        payload = null;
+      }
+    }
+
+    if (payload) {
+      return payload;
+    }
+
+    throw new Error(`HTTP ${res.status} from CCK Control Plane: ${rawText.slice(0, 240) || 'Empty response'}`);
   } catch (err: unknown) {
-    clearTimeout(timer);
     // Strict Fail-Closed Guarantee: Never synthesize ALLOW when CCK Control Plane is unreachable!
     const reason =
       err instanceof Error
@@ -84,6 +96,8 @@ async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Pr
         message: reason,
       },
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

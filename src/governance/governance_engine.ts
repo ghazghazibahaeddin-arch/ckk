@@ -21,7 +21,7 @@ import type {
   CapabilityEvidenceReceiptRecord,
 } from './types.ts';
 
-const HMAC_SECRET = process.env.CCK_SIGNING_SECRET || 'cck_gov_deterministic_kernel_secret_key_v2';
+const HMAC_SECRET = process.env.CCK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
 
 // ============================================================================
 // Phase 1: Multi-Hop Delegation Engine
@@ -122,8 +122,9 @@ export function createSubDelegation(params: {
     throw new Error(`Cannot sub-delegate from a revoked delegation ${parent.delegation_id}`);
   }
 
-  // Check expiration
-  if (new Date(parent.valid_until).getTime() < Date.now()) {
+  // Check expiration (fail-closed on malformed dates)
+  const parentValidMs = Date.parse(parent.valid_until);
+  if (!Number.isFinite(parentValidMs) || parentValidMs < Date.now()) {
     throw new Error(`Parent delegation ${parent.delegation_id} has expired`);
   }
 
@@ -157,11 +158,14 @@ export function createSubDelegation(params: {
 
   // Non-expansion constraint: allowed_tools
   if (params.allowed_tools && parent.scope.allowed_tools) {
-    for (const tool of params.allowed_tools) {
-      if (!parent.scope.allowed_tools.includes(tool)) {
-        throw new Error(
-          `Sub-delegation expansion violation: tool "${tool}" is not permitted by parent delegation`
-        );
+    const parentAllowsAllTools = parent.scope.allowed_tools.includes('*');
+    if (!parentAllowsAllTools) {
+      for (const tool of params.allowed_tools) {
+        if (!parent.scope.allowed_tools.includes(tool)) {
+          throw new Error(
+            `Sub-delegation expansion violation: tool "${tool}" is not permitted by parent delegation`
+          );
+        }
       }
     }
   }
@@ -183,7 +187,8 @@ export function createSubDelegation(params: {
 
   // Validity time constraint
   const childValidUntil = params.valid_until || parent.valid_until;
-  if (new Date(childValidUntil).getTime() > new Date(parent.valid_until).getTime()) {
+  const childValidMs = Date.parse(childValidUntil);
+  if (!Number.isFinite(childValidMs) || childValidMs > parentValidMs) {
     throw new Error(`Sub-delegation valid_until cannot extend beyond parent validity (${parent.valid_until})`);
   }
 
@@ -284,8 +289,9 @@ export function verifyDelegationChain(params: {
       };
     }
 
-    // 2. Check if expired
-    if (new Date(current.valid_until).getTime() < Date.now()) {
+    // 2. Check if expired (fail-closed on malformed valid_until)
+    const hopValidMs = Date.parse(current.valid_until);
+    if (!Number.isFinite(hopValidMs) || hopValidMs < Date.now()) {
       return {
         valid: false,
         chain_length: chain.length,
@@ -479,9 +485,9 @@ export function estimateCallCost(params: {
 }): CostEstimate {
   const modelId = params.model_id || 'gemini-1.5-flash';
   const tier = MODEL_PRICING_CATALOG[modelId] || MODEL_PRICING_CATALOG['gemini-1.5-flash'];
-  const inTokens = params.estimated_input_tokens || 1000;
-  const outTokens = params.estimated_output_tokens || 500;
-  const tools = params.tool_calls_count || 1;
+  const inTokens = params.estimated_input_tokens ?? 1000;
+  const outTokens = params.estimated_output_tokens ?? 500;
+  const tools = params.tool_calls_count ?? 1;
 
   const cost =
     (inTokens / 1_000_000) * tier.input_per_million_usd +
@@ -546,7 +552,7 @@ export function evaluateBudgetGuard(params: {
   }
 
   // 3. Tool Calls Limit Check
-  const additionalTools = params.additional_tool_calls || 1;
+  const additionalTools = params.additional_tool_calls ?? 1;
   if (budget.usage.tool_calls + additionalTools > budget.limits.max_tool_calls) {
     const reason = `Denial-of-Wallet Protection: Tool execution limit exceeded (${budget.usage.tool_calls + additionalTools}/${budget.limits.max_tool_calls} allowed)`;
     return {
@@ -580,13 +586,18 @@ export function evaluateBudgetGuard(params: {
 // ============================================================================
 
 export function canonicalJsonStringify(obj: any): string {
-  if (obj === null || typeof obj !== 'object') {
-    return JSON.stringify(obj);
+  if (obj === undefined || obj === null) {
+    return 'null';
+  }
+  if (typeof obj !== 'object') {
+    return JSON.stringify(obj) ?? 'null';
   }
   if (Array.isArray(obj)) {
     return '[' + obj.map(canonicalJsonStringify).join(',') + ']';
   }
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJsonStringify(obj[k])).join(',') + '}';
 }
 
@@ -657,7 +668,7 @@ export function detectMcpDrift(
         is_sensitive: isSensitive,
         sensitive_reason: tool.sensitive_reason || existing.sensitive_reason,
         // Retain previous approval ONLY if schema has not drifted
-        approved_for_production: existing.schema_hash === newHash ? existing.approved_for_production : !isSensitive,
+        approved_for_production: existing.schema_hash === newHash ? existing.approved_for_production : false,
         required_permissions: tool.required_permissions || existing.required_permissions,
       });
     }

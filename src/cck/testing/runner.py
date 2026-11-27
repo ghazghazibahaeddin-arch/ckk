@@ -55,8 +55,9 @@ class ScenarioRunner:
             from cck.contracts.action import AgentAction, AgentIdentity
             from cck.core.types import ActionSeverity
             from cck.runtime.engine import CCKControlPlane
+            from cck.storage.sqlite import SQLiteStorageBackend
 
-            control_plane = CCKControlPlane()
+            control_plane = CCKControlPlane(storage=SQLiteStorageBackend(db_path=":memory:"))
             await control_plane.initialize()
 
             try:
@@ -77,7 +78,8 @@ class ScenarioRunner:
                         read_res = await connector.read(step.target)
                         if step.payload.get("expected_data"):
                             for k, v in step.payload["expected_data"].items():
-                                assert read_res.data.get(k) == v, f"Field mismatch: expected {k}={v}, got {read_res.data.get(k)}"
+                                if read_res.data.get(k) != v:
+                                    raise ValueError(f"Field mismatch: expected {k}={v}, got {read_res.data.get(k)}")
                     elif step.action == "execute":
                         action_data = step.payload.get("action", {})
                         action = AgentAction(

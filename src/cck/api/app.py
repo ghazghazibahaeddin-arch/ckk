@@ -1,7 +1,9 @@
 """FastAPI HTTP interface for the CCK platform."""
 
 import hashlib
+import hmac
 import json
+import secrets
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -83,12 +85,29 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
     app.state.control_plane = cp
+    active_sessions: dict[str, dict[str, Any]] = {}
+
+    def _hash_password(password: str) -> str:
+        salt = secrets.token_hex(16)
+        dk = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1).hex()
+        return f"scrypt${salt}${dk}"
+
+    def _verify_password(password: str, stored_hash: str) -> bool:
+        if stored_hash.startswith("scrypt$"):
+            parts = stored_hash.split("$")
+            if len(parts) != 3:
+                return False
+            _, salt, expected_hex = parts
+            actual_hex = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1).hex()
+            return hmac.compare_digest(actual_hex, expected_hex)
+        legacy_hex = hashlib.sha256(password.encode()).hexdigest()
+        return hmac.compare_digest(legacy_hex, stored_hash)
 
     @app.get("/health", tags=["System"])
     async def health_check() -> dict[str, str]:
@@ -162,76 +181,74 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
     @app.post("/api/v1/auth/login", tags=["Auth"])
     async def auth_login(req: LoginRequest) -> dict:
         """Authenticate user and return session token."""
+        if not req.username or not req.password:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username and password are required")
         if hasattr(cp.storage, "get_user_by_username"):
             user = await cp.storage.get_user_by_username(req.username)
-            if user:
-                pwd_hash = hashlib.sha256(req.password.encode()).hexdigest()
-                if user["password_hash"] == pwd_hash:
-                    token = f"cck-token-{user['user_id']}-{int(time.time())}"
-                    return {
-                        "token": token,
-                        "user": {
-                            "user_id": user["user_id"],
-                            "username": user["username"],
-                            "display_name": user["display_name"],
-                            "role": user["role"],
-                            "tenant_id": user["tenant_id"],
-                        },
-                    }
-        # Fallback built-in admin check
-        if req.username == "admin" and req.password in ("admin123456", "cck-admin-2025"):
-            return {
-                "token": f"cck-token-admin-{int(time.time())}",
-                "user": {
-                    "user_id": "usr-admin-01",
-                    "username": "admin",
-                    "display_name": "Security Operator",
-                    "role": "admin",
-                    "tenant_id": "tenant-corp-acme",
-                },
-            }
+            if user and _verify_password(req.password, user["password_hash"]):
+                token = f"cck_tok_{secrets.token_urlsafe(32)}"
+                user_info = {
+                    "user_id": user["user_id"],
+                    "username": user["username"],
+                    "display_name": user["display_name"],
+                    "role": user["role"],
+                    "tenant_id": user["tenant_id"],
+                }
+                active_sessions[token] = user_info
+                return {
+                    "token": token,
+                    "user": user_info,
+                }
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
 
     @app.post("/api/v1/auth/register", tags=["Auth"])
     async def auth_register(req: RegisterRequest) -> dict:
         """Register a new user account with role."""
+        if not req.username.strip() or len(req.password) < 8:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username and password (min 8 characters) are required",
+            )
         if hasattr(cp.storage, "get_user_by_username") and hasattr(cp.storage, "save_user"):
-            existing = await cp.storage.get_user_by_username(req.username)
+            existing = await cp.storage.get_user_by_username(req.username.strip())
             if existing:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already registered")
 
+            safe_role = req.role if req.role in {"operator", "auditor", "viewer"} else "operator"
             new_user = {
                 "user_id": f"usr-{uuid4().hex[:8]}",
-                "username": req.username,
-                "password_hash": hashlib.sha256(req.password.encode()).hexdigest(),
-                "display_name": req.display_name,
-                "role": req.role,
+                "username": req.username.strip(),
+                "password_hash": _hash_password(req.password),
+                "display_name": req.display_name.strip() or req.username.strip(),
+                "role": safe_role,
                 "tenant_id": req.tenant_id,
             }
             await cp.storage.save_user(new_user)
-            token = f"cck-token-{new_user['user_id']}-{int(time.time())}"
+            token = f"cck_tok_{secrets.token_urlsafe(32)}"
+            user_info = {
+                "user_id": new_user["user_id"],
+                "username": new_user["username"],
+                "display_name": new_user["display_name"],
+                "role": new_user["role"],
+                "tenant_id": new_user["tenant_id"],
+            }
+            active_sessions[token] = user_info
             return {
                 "token": token,
-                "user": {
-                    "user_id": new_user["user_id"],
-                    "username": new_user["username"],
-                    "display_name": new_user["display_name"],
-                    "role": new_user["role"],
-                    "tenant_id": new_user["tenant_id"],
-                },
+                "user": user_info,
             }
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="User persistence not available")
 
     @app.get("/api/v1/auth/me", tags=["Auth"])
     async def auth_me(authorization: str | None = Header(default=None)) -> dict:
-        """Get currently authenticated user info from token."""
-        return {
-            "user_id": "usr-admin-01",
-            "username": "admin",
-            "display_name": "Security Operator",
-            "role": "admin",
-            "tenant_id": "tenant-corp-acme",
-        }
+        """Get currently authenticated user info from Bearer token."""
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing Bearer authorization token")
+        token = authorization[7:].strip()
+        user_info = active_sessions.get(token)
+        if not user_info:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session token")
+        return user_info
 
     # ---------------------------------------------------------
     # Actions Evaluation (Real CCK Engine & Precondition Gating)
@@ -322,7 +339,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
                     "capability": action.capability,
                     "target": action.target,
                     "command": cmd_str,
-                    "reason": verdict.reasoning or "Action requires operator sign-off per security policy",
+                    "reason": verdict.reason or "Action requires operator sign-off per security policy",
                     "status": "PENDING",
                     "state_snapshot": {"parameters": params, "risk_score": verdict.risk_score},
                     "created_at": datetime.now(timezone.utc).isoformat(),
@@ -334,7 +351,8 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
                 resp["shadow_mode_active"] = True
                 resp["original_decision"] = resp["decision"]
                 resp["decision"] = "ALLOW"
-                resp["reasoning"] = f"[SHADOW_MODE] Allowed action for observation: Real verdict would be {resp['original_decision']} ({resp['reasoning']})"
+                orig_reason = resp.get("reason", "")
+                resp["reason"] = f"[SHADOW_MODE] Allowed action for observation: Real verdict would be {resp['original_decision']} ({orig_reason})"
 
             return resp
         except HTTPException:
@@ -361,26 +379,38 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
         """Create or update a fact in the fact registry."""
         entity_id = payload.get("entity_id")
         field_name = payload.get("field_name")
+        if not entity_id or not isinstance(entity_id, str) or not field_name or not isinstance(field_name, str):
+            raise HTTPException(status_code=400, detail="Missing required non-empty 'entity_id' or 'field_name'")
         value = payload.get("value")
-        source = payload.get("source", "user_console")
+        source = str(payload.get("source") or "user_console")
         evidence_id = payload.get("evidence_id")
-        ttl = payload.get("ttl_seconds", 300.0)
-        state_str = payload.get("state", "VALID").upper()
+        try:
+            raw_ttl = payload.get("ttl_seconds", 300.0)
+            ttl = float(raw_ttl) if raw_ttl is not None else None
+            if ttl is not None and ttl < 0:
+                raise ValueError("ttl_seconds cannot be negative")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid ttl_seconds: {exc}") from exc
+
+        state_str = str(payload.get("state", "VALID")).upper()
         state = FactState[state_str] if state_str in FactState.__members__ else FactState.VALID
 
-        fingerprint = hashlib.sha256(f"{entity_id}:{field_name}={json.dumps(value)}".encode()).hexdigest()
-        fact = Fact(
-            entity_id=entity_id,
-            field_name=field_name,
-            value=value,
-            source=source,
-            observed_at=datetime.now(timezone.utc),
-            version=payload.get("version", 1),
-            state=state,
-            evidence_id=evidence_id,
-            ttl_seconds=ttl,
-            field_fingerprint=fingerprint,
-        )
+        fingerprint = hashlib.sha256(f"{entity_id}:{field_name}={json.dumps(value, sort_keys=True, default=str)}".encode()).hexdigest()
+        try:
+            fact = Fact(
+                entity_id=entity_id,
+                field_name=field_name,
+                value=value,
+                source=source,
+                observed_at=datetime.now(timezone.utc),
+                version=int(payload.get("version", 1)),
+                state=state,
+                evidence_id=evidence_id,
+                ttl_seconds=ttl,
+                field_fingerprint=fingerprint,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid fact payload: {exc}") from exc
         await cp.storage.save_fact(fact)
         return fact.model_dump(mode="json")
 
@@ -390,7 +420,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
         entity_id = payload.get("entity_id")
         field_name = payload.get("field_name")
         new_value = payload.get("new_value", "refunded")
-        source = payload.get("source", "stripe_webhook_refund")
+        source = str(payload.get("source") or "stripe_webhook_refund")
 
         if not entity_id or not field_name:
             raise HTTPException(status_code=400, detail="Missing entity_id or field_name")
@@ -403,7 +433,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
             fact.version += 1
             fact.source = source
             fact.observed_at = now
-            fact.field_fingerprint = hashlib.sha256(f"{entity_id}:{field_name}={fact.value}:v{fact.version}".encode()).hexdigest()
+            fact.field_fingerprint = hashlib.sha256(f"{entity_id}:{field_name}={json.dumps(fact.value, default=str)}:v{fact.version}".encode()).hexdigest()
             await cp.storage.save_fact(fact)
             return {"status": "invalidated", "fact": fact.model_dump(mode="json")}
 
@@ -415,7 +445,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
             observed_at=now,
             version=2,
             state=FactState.INVALIDATED,
-            field_fingerprint=hashlib.sha256(f"{entity_id}:{field_name}={new_value}".encode()).hexdigest(),
+            field_fingerprint=hashlib.sha256(f"{entity_id}:{field_name}={json.dumps(new_value, default=str)}".encode()).hexdigest(),
         )
         await cp.storage.save_fact(new_fact)
         return {"status": "invalidated", "fact": new_fact.model_dump(mode="json")}
@@ -432,22 +462,27 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
         """Mint a system-issued evidence record with SHA-256 payload hash."""
         entity_id = payload.get("entity_id")
         field_name = payload.get("field_name")
+        if not entity_id or not isinstance(entity_id, str) or not field_name or not isinstance(field_name, str):
+            raise HTTPException(status_code=400, detail="Missing required non-empty 'entity_id' or 'field_name'")
         raw_payload = payload.get("raw_payload", {})
-        source = payload.get("source", "system_sensor")
-        evidence_id = payload.get("evidence_id") or f"evi-{uuid4().hex[:10]}"
+        source = str(payload.get("source") or "system_sensor")
+        evidence_id = payload.get("evidence_id") or f"evi_{uuid4().hex[:12]}"
 
-        raw_str = json.dumps(raw_payload, sort_keys=True)
+        raw_str = json.dumps(raw_payload, sort_keys=True, default=str)
         payload_hash = hashlib.sha256(raw_str.encode()).hexdigest()
-        evidence = Evidence(
-            evidence_id=evidence_id,
-            entity_id=entity_id,
-            field_name=field_name,
-            raw_payload=raw_payload,
-            source=source,
-            observed_at=datetime.now(timezone.utc),
-            payload_hash=payload_hash,
-            metadata=payload.get("metadata", {}),
-        )
+        try:
+            evidence = Evidence(
+                evidence_id=evidence_id,
+                entity_id=entity_id,
+                field_name=field_name,
+                raw_payload=raw_payload,
+                source=source,
+                observed_at=datetime.now(timezone.utc),
+                payload_hash=payload_hash,
+                metadata=payload.get("metadata", {}),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid evidence payload: {exc}") from exc
         await cp.storage.save_evidence(evidence)
         return evidence.model_dump(mode="json")
 
@@ -464,6 +499,16 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
     @app.post("/api/v1/dependencies", tags=["Dependencies"])
     async def create_dependency(payload: dict = Body(...)) -> dict:
         """Register an action-to-fact dependency rule."""
+        for required_key in ("action_capability", "required_fact_entity", "required_fact_field"):
+            if not payload.get(required_key) or not isinstance(payload.get(required_key), str):
+                raise HTTPException(status_code=400, detail=f"Missing required '{required_key}'")
+        try:
+            max_age = float(payload.get("max_age_seconds", 300.0))
+            if max_age < 0:
+                raise ValueError("max_age_seconds cannot be negative")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid max_age_seconds: {exc}") from exc
+
         dep_id = payload.get("dep_id") or f"dep-{uuid4().hex[:8]}"
         dep = {
             "dep_id": dep_id,
@@ -471,7 +516,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
             "action_capability": payload["action_capability"],
             "required_fact_entity": payload["required_fact_entity"],
             "required_fact_field": payload["required_fact_field"],
-            "max_age_seconds": float(payload.get("max_age_seconds", 300.0)),
+            "max_age_seconds": max_age,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         if hasattr(cp.storage, "save_dependency"):
@@ -533,7 +578,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
     async def revoke_project_api_key(project_id: str, key_id: str) -> dict:
         """Revoke an existing API key immediately."""
         if hasattr(cp.storage, "revoke_api_key"):
-            revoked = await cp.storage.revoke_api_key(key_id)
+            revoked = await cp.storage.revoke_api_key(key_id, project_id=project_id)
             if revoked:
                 return {"status": "revoked", "key_id": key_id}
         raise HTTPException(status_code=404, detail="API key not found")
@@ -582,7 +627,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
         if not pol:
             raise HTTPException(status_code=404, detail=f"Policy rule '{rule_id}' not found")
         pol.is_active = False
-        await cp.storage.save_policy(pol)
+        await cp.save_policy(pol)
         return {"status": "deactivated", "rule_id": rule_id}
 
     # ---------------------------------------------------------
@@ -637,17 +682,19 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
     @app.post("/api/v1/scenarios/run", tags=["Scenarios"])
     async def run_scenarios(scenario_file: str | None = None) -> dict:
         """Run all test scenarios or a specific scenario file via ScenarioRunner."""
-        scenarios_dir = Path("./scenarios")
+        scenarios_dir = Path("./scenarios").resolve()
         if scenario_file:
-            path = scenarios_dir / scenario_file
-            if not path.exists():
+            path = (scenarios_dir / scenario_file).resolve()
+            if not path.is_relative_to(scenarios_dir):
+                raise HTTPException(status_code=400, detail="Invalid scenario file path")
+            if not path.is_file():
                 raise HTTPException(status_code=404, detail=f"Scenario file '{scenario_file}' not found")
             res = await ScenarioRunner.run_scenario_file(path)
             return {
                 "total": 1,
                 "passed": 1 if (res and res.passed) else 0,
                 "failed": 0 if (res and res.passed) else 1,
-                "duration_seconds": res.duration_seconds if res else 0.0,
+                "duration_ms": res.duration_ms if res else 0.0,
                 "results": [res.model_dump(mode="json")] if res else [],
             }
         report = await ScenarioRunner.run_directory(scenarios_dir)
@@ -683,6 +730,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
             )
             if res:
                 return res
+            raise HTTPException(status_code=404, detail=f"Approval request '{request_id}' not found")
 
         if hasattr(cp, "approval_workflow") and cp.approval_workflow:
             await cp.approval_workflow.resolve_request(
@@ -693,7 +741,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
             )
             return {"status": "resolved", "request_id": request_id, "approved": approved}
 
-        return {"approval_id": request_id, "status": "APPROVED" if approved else "REJECTED", "reviewer": reviewer}
+        raise HTTPException(status_code=404, detail=f"Approval request '{request_id}' not found")
 
     # ---------------------------------------------------------
     # Connectors & Health Diagnostics
@@ -762,7 +810,7 @@ def create_app(control_plane: CCKControlPlane | None = None) -> FastAPI:
         if connector_id == "in_memory_sandbox":
             from cck.connectors.implementations.sandbox import InMemorySandboxConnector
             sandbox = InMemorySandboxConnector()
-            await sandbox.write(target="test_probe_key", value={"health": "ok"}, idempotency_key=str(uuid4()))
+            await sandbox.write(target="test_probe_key", payload={"health": "ok"}, idempotency_key=str(uuid4()))
             data = await sandbox.read(target="test_probe_key")
             elapsed_ms = round((time.time() - start) * 1000, 2)
             return {

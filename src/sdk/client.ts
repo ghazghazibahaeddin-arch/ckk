@@ -61,12 +61,14 @@ export class CCKClient {
   private apiKey?: string;
   private sessionToken?: string;
   private tenantId?: string;
+  private timeoutMs: number;
 
-  constructor(options: { baseUrl?: string; apiKey?: string; sessionToken?: string; tenantId?: string } = {}) {
-    this.baseUrl = options.baseUrl || '';
+  constructor(options: { baseUrl?: string; apiKey?: string; sessionToken?: string; tenantId?: string; timeoutMs?: number } = {}) {
+    this.baseUrl = (options.baseUrl || '').replace(/\/+$/, '');
     this.apiKey = options.apiKey;
     this.sessionToken = options.sessionToken;
     this.tenantId = options.tenantId;
+    this.timeoutMs = Number.isFinite(options.timeoutMs) && (options.timeoutMs as number) > 0 ? (options.timeoutMs as number) : 10000;
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -81,18 +83,43 @@ export class CCKClient {
     if (this.apiKey && this.apiKey.startsWith('cck_live_')) {
       headers['x-api-key'] = this.apiKey;
     }
-
-    const res = await fetch(`${this.baseUrl}${endpoint}`, {
-      ...options,
-      headers,
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`CCK API Error [${res.status}]: ${errText}`);
+    if (this.tenantId) {
+      headers['x-tenant-id'] = this.tenantId;
     }
 
-    return res.json() as Promise<T>;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const parentSignal = options.signal;
+    const onParentAbort = () => controller.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        controller.abort();
+      } else {
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}${endpoint}`, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`CCK API Error [${res.status}]: ${errText}`);
+      }
+
+      if (res.status === 204) {
+        return {} as T;
+      }
+      const text = await res.text();
+      return (text ? JSON.parse(text) : {}) as T;
+    } finally {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
   }
 
   async health(): Promise<{ status: string; version: string }> {

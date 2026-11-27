@@ -7,7 +7,7 @@ from cck_sdk.models import ActionSeverity, AgentAction, AgentIdentity, VerdictDe
 
 
 class CCKOpenAIGuard:
-    """Interceps OpenAI Assistant / Function tool calls before execution."""
+    """Intercepts OpenAI Assistant / Function tool calls before execution."""
 
     def __init__(self, client: CCKClient, agent_id: str, agent_name: str = "OpenAIAssistant") -> None:
         self.client = client

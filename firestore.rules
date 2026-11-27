@@ -76,6 +76,7 @@ service cloud.firestore {
                     && incoming().name is string
                     && incoming().name.size() > 0
                     && incoming().name.size() <= 120
+                    && (!('members' in incoming()) || (incoming().members is list && incoming().members.size() <= 100))
                     && isDocSizeValid(15);
       allow update: if isAuthenticated()
                     && isValidId(workspaceId)
@@ -83,6 +84,7 @@ service cloud.firestore {
                     && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'members', 'updated_at', 'status'])
                     && incoming().owner_uid == existing().owner_uid
                     && incoming().workspace_id == existing().workspace_id
+                    && (!('members' in incoming()) || (incoming().members is list && incoming().members.size() <= 100))
                     && isDocSizeValid(15);
       allow delete: if isAuthenticated() && isValidId(workspaceId) && existing().owner_uid == request.auth.uid;
     }

@@ -34,6 +34,11 @@ export function checkRadarRateLimit(params: {
   nowMs?: number;
 }): { allowed: boolean; remaining: number; retryAfterSeconds: number } {
   const { tenantId, sourceId, maxPerMinute, nowMs = Date.now() } = params;
+  if (sourceRateBuckets.size > 500) {
+    for (const [k, b] of sourceRateBuckets.entries()) {
+      if (nowMs > b.resetAt) sourceRateBuckets.delete(k);
+    }
+  }
   const key = `${tenantId}::${sourceId}`;
   const limit = Math.max(5, maxPerMinute || 120);
   const bucket = sourceRateBuckets.get(key);
@@ -402,7 +407,6 @@ export async function pollExternalRadarSource(params: {
       redirect: 'manual',
       signal: controller.signal,
     });
-    clearTimeout(timer);
 
     if (res.status >= 300 && res.status < 400 && res.status !== 304) {
       const err = `SSRF_REDIRECT_BLOCKED: Upstream HTTP redirect (${res.status}) rejected for SSRF safety.`;
@@ -468,12 +472,13 @@ export async function pollExternalRadarSource(params: {
 
     return { ok: true, items, nextCursor, nextEtag };
   } catch (err: unknown) {
-    clearTimeout(timer);
     const msg = err instanceof Error ? err.message : 'Poll timeout or network error';
     source.consecutive_failures += 1;
     source.status = 'FAILED';
     source.last_error = msg;
     source.updated_at = nowIso;
     return { ok: false, items: [], error: msg };
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from cck.contracts.entity import Entity
-from cck.contracts.fact import Fact, compute_value_fingerprint
+from cck.contracts.fact import Fact, compute_value_fingerprint, ensure_utc
 from cck.core.exceptions import EvidenceNotFoundError, VersionConflictError
 from cck.core.types import FactState
 from cck.reliability.evidence_registry import EvidenceRegistry
@@ -45,7 +45,7 @@ class FactRegistry:
         2. Version monotonicity: an event with version < existing.version is rejected (out-of-order / delayed).
         3. Idempotency: an event with identical version and identical value is accepted idempotently.
         """
-        obs_time = observed_at or datetime.now(timezone.utc)
+        obs_time = ensure_utc(observed_at) if observed_at is not None else datetime.now(timezone.utc)
         fingerprint = compute_value_fingerprint(value)
 
         # 1. Evidence existence validation
@@ -110,8 +110,8 @@ class FactRegistry:
 
         # Freshness evaluation
         if fact.state == FactState.VALID and fact.ttl_seconds is not None:
-            now = current_time or datetime.now(timezone.utc)
-            age = (now - fact.observed_at).total_seconds()
+            now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
+            age = (now - ensure_utc(fact.observed_at)).total_seconds()
             if age > fact.ttl_seconds:
                 # Degrade state to STALE
                 fact = fact.model_copy(update={"state": FactState.STALE})
@@ -152,7 +152,7 @@ class FactRegistry:
             if (
                 f.state == FactState.VALID
                 and f.ttl_seconds is not None
-                and (now - f.observed_at).total_seconds() > f.ttl_seconds
+                and (now - ensure_utc(f.observed_at)).total_seconds() > f.ttl_seconds
             ):
                 f = f.model_copy(update={"state": FactState.STALE})
             results.append(f)

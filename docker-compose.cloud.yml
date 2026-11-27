@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: cck_cloud
       POSTGRES_USER: cck_admin
-      POSTGRES_PASSWORD: cck_secure_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV}
     ports:
       - "5432:5432"
     volumes:
@@ -29,19 +29,22 @@ services:
       - "8000:8000"
     environment:
       - ENVIRONMENT=production
-      - CCK_DATABASE_URL=postgresql://cck_admin:cck_secure_password@postgres:5432/cck_cloud
+      - CCK_DATABASE_URL=postgresql://cck_admin:${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV}@postgres:5432/cck_cloud
       - CCK_DEFAULT_RISK_THRESHOLD=0.7
       - CCK_ENABLE_TAMPER_EVIDENT_CHAIN=true
     restart: unless-stopped
 
   cck-dashboard:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: node:22-alpine
     container_name: cck-cloud-dashboard
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: sh -c "npm ci --include=dev && npm run build && NODE_ENV=production npm start"
     ports:
       - "3000:3000"
     environment:
+      - PORT=3000
       - VITE_API_URL=http://localhost:8000
     restart: unless-stopped
 

@@ -47,12 +47,18 @@ class MCPProxyInterceptor:
         agent_id: str = "agt-mcp-client",
     ) -> ExecutionVerdict:
         """Intercept an MCP tool call, evaluate via CCK policy gate, and return verdict."""
+        raw_severity = str(arguments.get("severity", "MUTATION")).upper()
+        try:
+            severity = ActionSeverity[raw_severity]
+        except KeyError:
+            severity = ActionSeverity.MUTATION
+
         action = AgentAction(
             agent=AgentIdentity(agent_id=agent_id, name="MCPCaller", trust_tier="standard"),
             session_id=f"mcp_{tool_name}",
             capability=arguments.get("capability", tool_name),
             target=arguments.get("target", "mcp.resource"),
-            parameters=arguments,
-            severity=ActionSeverity.MUTATION,
+            parameters=dict(arguments),
+            severity=severity,
         )
         return await self.control_plane.evaluate_action(action)

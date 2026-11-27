@@ -21,15 +21,16 @@ export type AdoptionEventType =
 export function recordAdoptionEvent(params: {
   analytics: AdoptionAnalyticsRecord;
   eventType: AdoptionEventType;
+  tenantId?: string;
   activeProjectsCount?: number;
   hasAttributionConsent?: boolean;
 }): { recorded: boolean; analytics: AdoptionAnalyticsRecord } {
-  const { analytics, eventType, activeProjectsCount, hasAttributionConsent } = params;
+  const { analytics, eventType, tenantId, activeProjectsCount, hasAttributionConsent } = params;
   if (typeof activeProjectsCount === 'number') {
     analytics.active_projects_count = activeProjectsCount;
   }
 
-  if (!analytics.analytics_enabled) {
+  if (!analytics.analytics_enabled || (tenantId && analytics.tenant_opt_outs?.[tenantId] === true)) {
     return { recorded: false, analytics };
   }
 

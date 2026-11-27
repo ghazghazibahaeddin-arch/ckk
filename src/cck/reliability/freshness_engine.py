@@ -8,7 +8,7 @@ or duplicate events deterministically.
 from datetime import datetime, timezone
 from typing import Any
 
-from cck.contracts.fact import Fact, compute_value_fingerprint
+from cck.contracts.fact import Fact, compute_value_fingerprint, ensure_utc
 from cck.core.exceptions import VersionConflictError
 from cck.core.types import FactState
 from cck.reliability.dependency_graph import DependencyGraph
@@ -70,7 +70,7 @@ class FreshnessEngine:
         3. Unrelated fields: changing `notes` does NOT invalidate dependencies on `status`.
         4. Invalidation occurs ONLY if the field's fingerprint actually changed.
         """
-        obs_time = observed_at or datetime.now(timezone.utc)
+        obs_time = ensure_utc(observed_at) if observed_at is not None else datetime.now(timezone.utc)
         new_fingerprint = compute_value_fingerprint(new_value)
         ttl = self.get_configured_ttl(entity_type, field_name)
 
@@ -120,8 +120,8 @@ class FreshnessEngine:
         if fact.ttl_seconds is None:
             return FactState.VALID
 
-        now = current_time or datetime.now(timezone.utc)
-        age = (now - fact.observed_at).total_seconds()
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
+        age = (now - ensure_utc(fact.observed_at)).total_seconds()
         if age > fact.ttl_seconds:
             return FactState.STALE
 

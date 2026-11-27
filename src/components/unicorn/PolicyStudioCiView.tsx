@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Shield, Plus, Trash2, GitPullRequest, Copy, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
 import type { CiGateCheckReport } from '../../assurance/unicorn_engine';
 
@@ -39,6 +39,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
   const [selectedAgentId, setSelectedAgentId] = useState(agents[0]?.agent_id || '');
   const [runningCi, setRunningCi] = useState(false);
   const [copiedYaml, setCopiedYaml] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   // Create Rule Form
   const [name, setName] = useState('Block High-Value Vendor Payouts');
@@ -68,10 +69,15 @@ export const PolicyStudioCiView: React.FC<Props> = ({
         fetcher('/api/v1/policies'),
         fetcher('/api/v1/ci/reports'),
       ]);
-      if (polRes.ok) setPolicies(await polRes.json());
+      if (polRes.ok) {
+        const p = await polRes.json().catch(() => []);
+        if (Array.isArray(p)) setPolicies(p);
+      }
       if (ciRes.ok) {
-        const reports: CiGateCheckReport[] = await ciRes.json();
-        if (reports.length > 0 && !ciReport) setCiReport(reports[0]);
+        const reports = await ciRes.json().catch(() => []);
+        if (Array.isArray(reports)) {
+          setCiReport(reports.length > 0 ? reports[0] : null);
+        }
       }
     } catch {
       // ignore
@@ -81,6 +87,14 @@ export const PolicyStudioCiView: React.FC<Props> = ({
   useEffect(() => {
     loadData();
   }, [tenantId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedAgentId && agents.length > 0) setSelectedAgentId(agents[0].agent_id);
@@ -109,7 +123,8 @@ export const PolicyStudioCiView: React.FC<Props> = ({
         onNotification('Custom Firewall Policy created and synced with Action Gate.', 'success');
         loadData();
       } else {
-        onNotification('Failed to create custom policy rule.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to create custom policy rule.', 'error');
       }
     } catch {
       onNotification('Error creating policy rule.', 'error');
@@ -118,13 +133,16 @@ export const PolicyStudioCiView: React.FC<Props> = ({
 
   const handleToggleRule = async (rule: PolicyRuleItem, patch: Partial<PolicyRuleItem>) => {
     try {
-      const res = await fetcher(`/api/v1/policies/${rule.rule_id}`, {
+      const res = await fetcher(`/api/v1/policies/${encodeURIComponent(rule.rule_id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
       if (res.ok) {
         loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to update policy rule.', 'error');
       }
     } catch {
       onNotification('Failed to update policy rule.', 'error');
@@ -133,10 +151,13 @@ export const PolicyStudioCiView: React.FC<Props> = ({
 
   const handleDeleteRule = async (ruleId: string) => {
     try {
-      const res = await fetcher(`/api/v1/policies/${ruleId}`, { method: 'DELETE' });
+      const res = await fetcher(`/api/v1/policies/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
       if (res.ok) {
         onNotification('Custom policy deleted.', 'info');
         loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to delete policy.', 'error');
       }
     } catch {
       onNotification('Failed to delete policy.', 'error');
@@ -145,6 +166,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
 
   const handleTestFirewall = async () => {
     try {
+      const parsedAmount = Number(testAmount);
       const res = await fetcher('/api/v1/gate/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -153,12 +175,17 @@ export const PolicyStudioCiView: React.FC<Props> = ({
           tenant_id: tenantId,
           capability: testCap,
           target: testTarget,
-          amount_usd: Number(testAmount) || 0,
+          amount_usd: Number.isFinite(parsedAmount) ? parsedAmount : 0,
           command: `execute ${testCap} $${testAmount} on ${testTarget}`,
-          parameters: { amount_usd: Number(testAmount) || 0 },
+          parameters: { amount_usd: Number.isFinite(parsedAmount) ? parsedAmount : 0 },
         }),
       });
-      if (res.ok) setTestResult(await res.json());
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setTestResult(data);
+      } else {
+        onNotification(data.error || 'Firewall test failed.', 'error');
+      }
     } catch {
       onNotification('Firewall test failed.', 'error');
     }
@@ -176,10 +203,13 @@ export const PolicyStudioCiView: React.FC<Props> = ({
           origin: typeof window !== 'undefined' ? window.location.origin : '',
         }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const report: CiGateCheckReport = await res.json();
+        const report = data as CiGateCheckReport;
         setCiReport(report);
         onNotification(`CI/CD Release Gate completed: ${report.status}`, report.status === 'PASS' ? 'success' : 'error');
+      } else {
+        onNotification(data.error || 'CI/CD Release Gate failed.', 'error');
       }
     } catch {
       onNotification('Error running CI/CD release gate.', 'error');
@@ -196,77 +226,77 @@ export const PolicyStudioCiView: React.FC<Props> = ({
           <span>Programmable Policy Firewall &amp; CI/CD Release Gate</span>
         </h2>
         <p className="text-xs text-slate-400 mt-1">
-          أنشئ قواعد جدار حماية برمجية لوكلائك (مع وضع Shadow Canary قبل الإلزام)، وادمج بوابة الفحص التلقائي في GitHub Actions قبل كل نشر برمجي.
+          Create programmable firewall policies for your agents (with Shadow Canary rollout before enforcement) and integrate the CI Release Gate into GitHub Actions before deployment.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Rule Studio */}
         <form onSubmit={handleCreateRule} className={`lg:col-span-5 p-5 rounded-2xl border space-y-3 text-xs ${cardCls}`}>
-          <h3 className="text-sm font-bold">إنشاء قاعدة جدار حماية جديدة (Policy Rule)</h3>
+          <h3 className="text-sm font-bold">Create New Firewall Policy Rule</h3>
 
           <div>
-            <label className="block text-slate-400 mb-1">اسم القاعدة</label>
+            <label className="block text-slate-400 mb-1">Rule Name</label>
             <input type="text" required value={name} onChange={(e) => setName(e.target.value)} className={`w-full px-3 py-2 rounded-xl border ${inputCls}`} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-400 mb-1">نمط الصلاحية (Wildcard)</label>
+              <label className="block text-slate-400 mb-1">Capability Pattern (Wildcard)</label>
               <input type="text" required value={capPattern} onChange={(e) => setCapPattern(e.target.value)} className={`w-full px-3 py-2 rounded-xl border font-mono ${inputCls}`} />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">نمط الهدف (Target)</label>
+              <label className="block text-slate-400 mb-1">Target Pattern</label>
               <input type="text" value={targetPattern} onChange={(e) => setTargetPattern(e.target.value)} className={`w-full px-3 py-2 rounded-xl border font-mono ${inputCls}`} />
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-slate-400 mb-1">الإجراء</label>
+              <label className="block text-slate-400 mb-1">Effect</label>
               <select value={effect} onChange={(e) => setEffect(e.target.value as any)} className={`w-full px-2.5 py-2 rounded-xl border font-mono ${inputCls}`}>
                 <option value="BLOCK">BLOCK</option>
                 <option value="REQUIRE_APPROVAL">APPROVAL</option>
               </select>
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">الوضع</label>
+              <label className="block text-slate-400 mb-1">Rollout Mode</label>
               <select value={rolloutMode} onChange={(e) => setRolloutMode(e.target.value as any)} className={`w-full px-2.5 py-2 rounded-xl border font-mono ${inputCls}`}>
                 <option value="ENFORCE">ENFORCE</option>
                 <option value="SHADOW">SHADOW</option>
               </select>
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">الحد ($ USD)</label>
+              <label className="block text-slate-400 mb-1">Ceiling ($ USD)</label>
               <input type="number" min={0} value={maxAmountUsd} onChange={(e) => setMaxAmountUsd(e.target.value)} className={`w-full px-2.5 py-2 rounded-xl border font-mono ${inputCls}`} />
             </div>
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">كلمات محظورة إضافية (اختياري، مفصولة بفاصلة)</label>
+            <label className="block text-slate-400 mb-1">Blocked Keywords (optional, comma-separated)</label>
             <input type="text" value={blockedKeywords} onChange={(e) => setBlockedKeywords(e.target.value)} placeholder="drop table, offshore" className={`w-full px-3 py-2 rounded-xl border font-mono ${inputCls}`} />
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">الوصف</label>
+            <label className="block text-slate-400 mb-1">Description</label>
             <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} className={`w-full px-3 py-2 rounded-xl border ${inputCls}`} />
           </div>
 
           <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5">
             <Plus className="w-4 h-4" />
-            <span>إضافة القاعدة إلى بوابة القرار</span>
+            <span>Add Policy Rule to Action Gate</span>
           </button>
 
           {/* Live Firewall Sandbox Tester */}
           <div className={`p-3.5 rounded-xl border space-y-2.5 mt-3 ${subCls}`}>
-            <div className="font-semibold text-[11px] text-slate-300">اختبار فوري ضد القواعد النشطة</div>
+            <div className="font-semibold text-[11px] text-slate-300">Live Firewall Sandbox Check</div>
             <div className="grid grid-cols-3 gap-2">
               <input type="text" value={testCap} onChange={(e) => setTestCap(e.target.value)} className={`px-2 py-1.5 rounded-lg border font-mono text-[11px] ${inputCls}`} />
               <input type="text" value={testTarget} onChange={(e) => setTestTarget(e.target.value)} className={`px-2 py-1.5 rounded-lg border font-mono text-[11px] ${inputCls}`} />
               <input type="number" value={testAmount} onChange={(e) => setTestAmount(e.target.value)} className={`px-2 py-1.5 rounded-lg border font-mono text-[11px] ${inputCls}`} />
             </div>
             <button type="button" onClick={handleTestFirewall} className="w-full py-1.5 rounded-lg border border-cyan-500/40 text-cyan-300 hover:bg-cyan-950/40 font-semibold text-xs">
-              فحص الآن عبر Action Gate
+              Evaluate via Action Gate
             </button>
             {testResult && (
               <div className="text-[11px] font-mono pt-1">
@@ -282,7 +312,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
         {/* Right: Active Rules List */}
         <div className={`lg:col-span-7 p-5 rounded-2xl border space-y-3 ${cardCls}`}>
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold">القواعد النشطة في مساحة عملك ({policies.length})</h3>
+            <h3 className="text-sm font-bold">Active Policies in Your Workspace ({policies.length})</h3>
             <span className="text-[11px] font-mono text-slate-400">ENFORCE / SHADOW Canary</span>
           </div>
 
@@ -355,7 +385,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
               <span>CI/CD Agent Release Gate (GitHub Actions Integration)</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              امنع نشر أي نسخة وكيل إذا كان هناك Kill Switch نشط أو حوادث حرجة غير محلولة أو مهارات غير موثقة.
+              Prevent releasing any agent build when an active Kill Switch, unresolved critical incident, or unverified skill integrity check exists.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -378,7 +408,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>{runningCi ? 'جاري الفحص...' : 'تشغيل فحص CI Gate الآن'}</span>
+              <span>{runningCi ? 'Running Check...' : 'Run CI Gate Check'}</span>
             </button>
           </div>
         </div>
@@ -422,15 +452,24 @@ export const PolicyStudioCiView: React.FC<Props> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="font-mono font-semibold text-slate-300">.github/workflows/cck-gate.yml</span>
                 <button
-                  onClick={() => {
-                    navigator.clipboard?.writeText(ciReport.github_actions_yaml);
-                    setCopiedYaml(true);
-                    setTimeout(() => setCopiedYaml(false), 2000);
+                  onClick={async () => {
+                    try {
+                      if (!navigator.clipboard?.writeText) {
+                        onNotification('Clipboard unavailable in this context.', 'error');
+                        return;
+                      }
+                      await navigator.clipboard.writeText(ciReport.github_actions_yaml);
+                      setCopiedYaml(true);
+                      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopiedYaml(false), 2000);
+                    } catch {
+                      onNotification('Failed to copy YAML to clipboard.', 'error');
+                    }
                   }}
                   className="px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1"
                 >
                   <Copy className="w-3 h-3" />
-                  <span>{copiedYaml ? 'تم النسخ!' : 'نسخ YAML'}</span>
+                  <span>{copiedYaml ? 'Copied!' : 'Copy YAML'}</span>
                 </button>
               </div>
               <pre className="text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">

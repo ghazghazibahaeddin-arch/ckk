@@ -24,6 +24,30 @@ const TIER_ORDER: Record<DataSensitivityTier, number> = {
   RESTRICTED: 4,
 };
 
+function matchesDeclaredEndpoint(declared: string, observed: string): boolean {
+  const d = declared.trim().toLowerCase();
+  const o = observed.trim().toLowerCase();
+  if (!d || !o) return false;
+  if (d === '*' || d === o) return true;
+  const extractHost = (val: string) => {
+    if (val.includes('://')) {
+      try {
+        return new URL(val).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      } catch {
+        return val;
+      }
+    }
+    return val.split('/')[0].split(':')[0];
+  };
+  const dHost = extractHost(d);
+  const oHost = extractHost(o);
+  if (dHost.startsWith('*.')) {
+    const root = dHost.slice(2);
+    return oHost === root || oHost.endsWith(`.${root}`);
+  }
+  return oHost === dHost;
+}
+
 export function upsertAndRecordBehaviorBaseline(params: {
   baselines: ToolBehaviorBaselineRecord[];
   driftEvents: BehaviorDriftEventRecord[];
@@ -134,7 +158,7 @@ export function upsertAndRecordBehaviorBaseline(params: {
     baseline.observed_stats.observed_destinations.push(params.observedDestination);
     if (
       baseline.declared_summary.endpoints.length > 0 &&
-      !baseline.declared_summary.endpoints.some((ep) => params.observedDestination!.includes(ep) || ep === '*')
+      !baseline.declared_summary.endpoints.some((ep) => matchesDeclaredEndpoint(ep, params.observedDestination!))
     ) {
       pushEvent(
         'UNEXPECTED_DESTINATION',
@@ -149,7 +173,10 @@ export function upsertAndRecordBehaviorBaseline(params: {
     if (!baseline.observed_stats.observed_data_categories.includes(params.observedDataTier)) {
       baseline.observed_stats.observed_data_categories.push(params.observedDataTier);
     }
-    const maxExpectedRank = Math.max(...baseline.expected_summary.allowed_data_tiers.map((t) => TIER_ORDER[t]));
+    const maxExpectedRank =
+      baseline.expected_summary.allowed_data_tiers.length > 0
+        ? Math.max(...baseline.expected_summary.allowed_data_tiers.map((t) => TIER_ORDER[t]))
+        : 0;
     if (TIER_ORDER[params.observedDataTier] > maxExpectedRank) {
       pushEvent(
         'DATA_CATEGORY_ESCALATION',
@@ -212,24 +239,39 @@ export function createSafeReplayPack(input: {
     throw new Error('Unsafe replay specification rejected: arbitrary code or prototype payloads forbidden.');
   }
 
-  // Sanitize any lingering sensitive parameter keys before persisting
-  const cleanedActions = (input.sanitized_actions || []).map((a, idx) => {
-    const cleanParams: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(a.sanitized_parameters || {})) {
-      if (/secret|token|password|api_key|card_number|cvv/i.test(k)) {
-        cleanParams[k] = '[SANITIZED_FOR_REPLAY]';
-      } else {
-        cleanParams[k] = v;
+  const sanitizeReplayNode = (node: unknown, depth = 0): unknown => {
+    if (depth > 16 || node === null || node === undefined) return node;
+    if (typeof node === 'string') {
+      if (/(sk_live_|cck_live_|ghp_[A-Za-z0-9_-]{10,}|Bearer\s+[A-Za-z0-9\-_.]{8,})/i.test(node)) {
+        return '[SANITIZED_FOR_REPLAY]';
       }
+      return node;
     }
-    return {
-      step_id: a.step_id || `step-${idx + 1}`,
-      capability: a.capability,
-      target: a.target,
-      sanitized_parameters: cleanParams,
-      expected_decision: a.expected_decision || 'ALLOW',
-    };
-  });
+    if (Array.isArray(node)) {
+      return node.map((item) => sanitizeReplayNode(item, depth + 1));
+    }
+    if (typeof node === 'object') {
+      const cleanObj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (/secret|token|password|api_?key|card_number|cvv|authorization|private_?key/i.test(k)) {
+          cleanObj[k] = '[SANITIZED_FOR_REPLAY]';
+        } else {
+          cleanObj[k] = sanitizeReplayNode(v, depth + 1);
+        }
+      }
+      return cleanObj;
+    }
+    return node;
+  };
+
+  // Recursively sanitize any lingering sensitive parameter keys/values before persisting
+  const cleanedActions = (input.sanitized_actions || []).map((a, idx) => ({
+    step_id: a.step_id || `step-${idx + 1}`,
+    capability: a.capability,
+    target: a.target,
+    sanitized_parameters: (sanitizeReplayNode(a.sanitized_parameters || {}) || {}) as Record<string, unknown>,
+    expected_decision: a.expected_decision || 'ALLOW',
+  }));
 
   return {
     replay_pack_id: `srpk-${crypto.randomUUID().slice(0, 8)}`,

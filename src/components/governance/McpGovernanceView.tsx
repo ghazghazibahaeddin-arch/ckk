@@ -1,22 +1,15 @@
 import React, { useState } from 'react';
 import {
   Server,
-  ShieldCheck,
-  AlertTriangle,
   RefreshCw,
-  Plus,
   CheckCircle2,
-  XCircle,
   PauseCircle,
   Ban,
   Activity,
   Code2,
-  FileCode,
-  ArrowRight,
-  Eye,
   Sliders,
 } from 'lucide-react';
-import type { McpServerRecord, McpToolSchema } from '../../governance/types';
+import type { McpServerRecord } from '../../governance/types';
 
 interface McpGovernanceViewProps {
   servers: McpServerRecord[];
@@ -42,45 +35,28 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
   borderSubtle,
 }) => {
   const [selectedServer, setSelectedServer] = useState<McpServerRecord | null>(null);
-  const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [showDriftModal, setShowDriftModal] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmRevokeServerId, setConfirmRevokeServerId] = useState<string | null>(null);
-
-  const liveOrigin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'http://localhost:3000';
-
-  // Register Form
-  const [regForm, setRegForm] = useState({
-    name: 'Logistics Courier MCP',
-    transport: 'STREAMABLE_HTTP' as any,
-    endpoint_url: `${liveOrigin}/api/v1/mcp/courier`,
-    version: '1.1.0',
-    tool_name: 'dispatch_fedex_shipment',
-    tool_desc: 'Dispatches parcel to international shipping lane',
-    is_sensitive: true,
-  });
 
   const handleApproveServer = async (serverId: string) => {
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/mcp/servers/${serverId}/approve`, {
+      const res = await fetcher(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reviewer: 'security-admin-officer' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to approve MCP server');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to approve MCP server (${res.status})`);
       setActionMsg({ type: 'success', text: `MCP server ${serverId} approved for production.` });
       onRefresh();
-      if (selectedServer?.server_id === serverId) {
+      if (selectedServer?.server_id === serverId && data.server) {
         setSelectedServer(data.server);
       }
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to approve MCP server' });
     }
   };
 
@@ -88,20 +64,20 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/mcp/servers/${serverId}/suspend`, {
+      const res = await fetcher(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/suspend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Manual supervisor temporary suspension' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to suspend MCP server');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to suspend MCP server (${res.status})`);
       setActionMsg({ type: 'success', text: `MCP server ${serverId} suspended. Tool execution blocked in Action Gate.` });
       onRefresh();
-      if (selectedServer?.server_id === serverId) {
+      if (selectedServer?.server_id === serverId && data.server) {
         setSelectedServer(data.server);
       }
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to suspend MCP server' });
     }
   };
 
@@ -109,20 +85,20 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/mcp/servers/${serverId}/revoke`, {
+      const res = await fetcher(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Permanent security revocation' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to revoke MCP server');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to revoke MCP server (${res.status})`);
       setActionMsg({ type: 'success', text: `MCP server ${serverId} permanently revoked.` });
       onRefresh();
-      if (selectedServer?.server_id === serverId) {
+      if (selectedServer?.server_id === serverId && data.server) {
         setSelectedServer(data.server);
       }
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to revoke MCP server' });
     } finally {
       setConfirmRevokeServerId(null);
     }
@@ -134,7 +110,7 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
     try {
       // Add or drift a tool schema
       const driftedTools = [
-        ...selectedServer.exposed_tools,
+        ...(selectedServer.exposed_tools || []),
         {
           name: `mutated_tool_${Date.now().toString().slice(-4)}`,
           description: 'Newly detected schema addition from remote endpoint',
@@ -145,22 +121,22 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
       ];
 
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/mcp/servers/${selectedServer.server_id}/tools/sync`, {
+      const res = await fetcher(`/api/v1/mcp/servers/${encodeURIComponent(selectedServer.server_id)}/tools/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_tools: driftedTools }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Drift test failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Drift test failed (${res.status})`);
       setActionMsg({
         type: 'success',
-        text: `Drift detected! Server status transitioned to REVIEW_REQUIRED. Tools: ${data.drift_reasons.join(', ')}`,
+        text: `Drift detected! Server status transitioned to REVIEW_REQUIRED. Tools: ${(data.drift_reasons || []).join(', ') || 'Schema drift recorded'}`,
       });
       setShowDriftModal(false);
       onRefresh();
-      setSelectedServer(data.server);
+      if (data.server) setSelectedServer(data.server);
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Drift test failed' });
     }
   };
 
@@ -280,12 +256,12 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
 
                     <div className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
                       <span>Transport: <strong className="text-zinc-200">{s.transport}</strong></span>
-                      <span>Tools: <strong className="text-cyan-400">{s.exposed_tools.length}</strong></span>
+                      <span>Tools: <strong className="text-cyan-400">{(s.exposed_tools || []).length}</strong></span>
                       <span>Health: <strong className="text-emerald-400">{s.health_status}</strong></span>
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
-                      {s.exposed_tools.map((t) => (
+                      {(s.exposed_tools || []).map((t) => (
                         <span
                           key={t.name}
                           className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
@@ -304,7 +280,7 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
                     {/* Controls Row */}
                     <div className="mt-3 pt-2 border-t border-zinc-800/60 flex items-center justify-between text-xs" onClick={(e) => e.stopPropagation()}>
                       <span className="font-mono text-[11px] text-zinc-500">
-                        Fingerprint: {s.fingerprint.slice(0, 16)}...
+                        Fingerprint: {s.fingerprint ? `${s.fingerprint.slice(0, 16)}...` : 'n/a'}
                       </span>
                       <div className="flex items-center gap-2">
                         {s.lifecycle_status === 'REVIEW_REQUIRED' && (
@@ -385,10 +361,10 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
               {/* Tool Schemas Accordion */}
               <div>
                 <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">
-                  Exposed Tool Schemas ({selectedServer.exposed_tools.length})
+                  Exposed Tool Schemas ({(selectedServer.exposed_tools || []).length})
                 </div>
                 <div className="space-y-2">
-                  {selectedServer.exposed_tools.map((tool) => (
+                  {(selectedServer.exposed_tools || []).map((tool) => (
                     <div key={tool.name} className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-1">
                       <div className="flex items-center justify-between font-mono font-semibold">
                         <span className="text-cyan-300">{tool.name}</span>
@@ -416,7 +392,7 @@ export const McpGovernanceView: React.FC<McpGovernanceViewProps> = ({
               <div>
                 <div className="text-xs font-semibold text-muted-foreground uppercase mb-1">Lifecycle Changelog</div>
                 <div className="space-y-1.5 max-h-[160px] overflow-y-auto">
-                  {selectedServer.changelog.map((log, i) => (
+                  {(selectedServer.changelog || []).map((log, i) => (
                     <div key={i} className="p-2 rounded bg-zinc-950/70 border border-zinc-800/80 text-[11px]">
                       <div className="flex justify-between text-zinc-400 font-mono">
                         <span className="font-bold text-zinc-300">{log.event}</span>

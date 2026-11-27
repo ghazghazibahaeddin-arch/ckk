@@ -24,6 +24,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
   const [activeRun, setActiveRun] = useState<SimulationRunRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [promoting, setPromoting] = useState(false);
 
   // Override Configuration
   const [simName, setSimName] = useState('Pre-Deploy Financial & Drift What-If');
@@ -51,9 +52,11 @@ export const PreflightSimulatorView: React.FC<Props> = ({
     try {
       const res = await fetcher('/api/v1/simulator/runs');
       if (res.ok) {
-        const data: SimulationRunRecord[] = await res.json();
-        setRuns(data);
-        if (data.length > 0 && !activeRun) setActiveRun(data[0]);
+        const data = await res.json().catch(() => []);
+        if (Array.isArray(data)) {
+          setRuns(data);
+          setActiveRun(data.length > 0 ? data[0] : null);
+        }
       }
     } catch {
       // ignore
@@ -140,7 +143,8 @@ export const PreflightSimulatorView: React.FC<Props> = ({
           'success'
         );
       } else {
-        onNotification('Failed to execute pre-flight simulation.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to execute pre-flight simulation.', 'error');
       }
     } catch {
       onNotification('Network error running pre-flight simulation.', 'error');
@@ -151,12 +155,19 @@ export const PreflightSimulatorView: React.FC<Props> = ({
 
   const handlePromoteCeilingRule = async () => {
     const cap = Number(maxAmountUsd);
-    if (!cap || cap <= 0) return;
+    if (!Number.isFinite(cap) || cap <= 0 || promoting) {
+      if (!Number.isFinite(cap) || cap <= 0) {
+        onNotification('Enter a positive USD ceiling before promoting.', 'error');
+      }
+      return;
+    }
+    setPromoting(true);
     try {
       const res = await fetcher('/api/v1/policies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          tenant_id: tenantId,
           name: `Sim-Promoted Ceiling ($${cap})`,
           description: `Promoted directly from Pre-Flight Time-Machine simulation (${activeRun?.sim_id || 'dry-run'})`,
           capability_pattern: candidateCapability || '*',
@@ -171,10 +182,13 @@ export const PreflightSimulatorView: React.FC<Props> = ({
         onNotification(`Promoted $${cap} Policy Ceiling to Live Production Firewall.`, 'success');
         onPolicyPromoted?.();
       } else {
-        onNotification('Could not promote policy rule.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Could not promote policy rule.', 'error');
       }
     } catch {
       onNotification('Error promoting policy rule.', 'error');
+    } finally {
+      setPromoting(false);
     }
   };
 
@@ -187,7 +201,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             <span>Pre-Flight Time-Machine &amp; Blast-Radius Simulator</span>
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            اختبر أي سياسة جديدة أو تدهور في الحقائق على قراراتك التاريخية وعمليات الوكيل المرشحة قبل النشر الفعلي — دون أي آثار جانبية.
+            Simulate proposed policy rules or fact drift against historical decisions and candidate agent actions before production rollout — with zero side effects.
           </p>
         </div>
         <button
@@ -195,7 +209,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
           className="px-3 py-2 rounded-xl border border-slate-700 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>تحديث السجل</span>
+          <span>Refresh History</span>
         </button>
       </div>
 
@@ -203,13 +217,13 @@ export const PreflightSimulatorView: React.FC<Props> = ({
         {/* Left: Counterfactual Configuration Form */}
         <form onSubmit={handleRunSimulation} className={`lg:col-span-5 p-5 rounded-2xl border space-y-4 ${cardCls}`}>
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold">إعدادات المحاكاة الافتراضية (What-If)</h3>
+            <h3 className="text-sm font-bold">Counterfactual Settings (What-If)</h3>
             <span className="text-[11px] font-mono text-cyan-400">Zero Side-Effects</span>
           </div>
 
           <div className="space-y-3 text-xs">
             <div>
-              <label className="block font-medium text-slate-400 mb-1">اسم السيناريو</label>
+              <label className="block font-medium text-slate-400 mb-1">Scenario Name</label>
               <input
                 type="text"
                 value={simName}
@@ -220,7 +234,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-slate-400 mb-1">سقف المبلغ الأقصى ($ USD)</label>
+                <label className="block font-medium text-slate-400 mb-1">Max Amount Ceiling ($ USD)</label>
                 <input
                   type="number"
                   min={0}
@@ -230,7 +244,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-400 mb-1">كيانات محاكاة التدهور (Drift)</label>
+                <label className="block font-medium text-slate-400 mb-1">Simulated Drift Entities</label>
                 <input
                   type="text"
                   value={driftedEntities}
@@ -242,7 +256,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="block font-medium text-slate-400 mb-1">صلاحيات محظورة افتراضياً (Capabilities)</label>
+              <label className="block font-medium text-slate-400 mb-1">Blocked Capabilities</label>
               <input
                 type="text"
                 value={blockedCaps}
@@ -252,7 +266,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="block font-medium text-slate-400 mb-1">أهداف/واجهات محظورة (Targets)</label>
+              <label className="block font-medium text-slate-400 mb-1">Blocked Targets / Endpoints</label>
               <input
                 type="text"
                 value={blockedTargets}
@@ -264,16 +278,16 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             <div className="flex flex-wrap gap-4 pt-1">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={strictPrompt} onChange={(e) => setStrictPrompt(e.target.checked)} className="rounded" />
-                <span>تشديد حارس Prompt Injection</span>
+                <span>Enforce Strict Prompt Injection Guard</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={strictSsrf} onChange={(e) => setStrictSsrf(e.target.checked)} className="rounded" />
-                <span>حارس SSRF للمنافذ الداخلية</span>
+                <span>Internal Network SSRF Guard</span>
               </label>
             </div>
 
             <div className={`p-3 rounded-xl border space-y-2.5 ${subCls}`}>
-              <div className="font-semibold text-[11px] text-slate-300">عملية وكيل مرشحة للاختبار (Candidate Action)</div>
+              <div className="font-semibold text-[11px] text-slate-300">Candidate Agent Action</div>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
@@ -316,15 +330,16 @@ export const PreflightSimulatorView: React.FC<Props> = ({
               className="flex-1 py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>{running ? 'جاري تشغيل المحاكاة...' : 'تشغيل المحاكاة (Dry-Run)'}</span>
+              <span>{running ? 'Running Simulation...' : 'Run Simulation (Dry-Run)'}</span>
             </button>
             <button
               type="button"
               onClick={handlePromoteCeilingRule}
-              className="py-2.5 px-3.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              disabled={promoting}
+              className="py-2.5 px-3.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <PlusCircle className="w-3.5 h-3.5" />
-              <span>اعتماد السقف كسياسة حية</span>
+              <span>{promoting ? 'Promoting...' : 'Promote Ceiling to Live Policy'}</span>
             </button>
           </div>
         </form>
@@ -336,9 +351,9 @@ export const PreflightSimulatorView: React.FC<Props> = ({
           ) : !activeRun ? (
             <div className="py-12 text-center space-y-3">
               <GitCompare className="w-10 h-10 text-cyan-400/70 mx-auto" />
-              <div className="text-sm font-semibold">لا توجد محاكاة مسجلة بعد</div>
+              <div className="text-sm font-semibold">No Simulations Recorded Yet</div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                اضغط "تشغيل المحاكاة (Dry-Run)" لقياس تأثير السياسات المقترحة وحساب المخاطر المالية التي يتم منعها قبل تطبيقها على الإنتاج.
+                Click "Run Simulation (Dry-Run)" to measure policy impact and quantify prevented financial exposure before production rollout.
               </p>
             </div>
           ) : (
@@ -371,17 +386,17 @@ export const PreflightSimulatorView: React.FC<Props> = ({
               {/* 4 KPI Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">إجمالي المختبر</div>
+                  <div className="text-[11px] text-slate-400">Total Evaluated</div>
                   <div className="text-lg font-bold font-mono tabular-nums mt-1">{activeRun.summary.total_evaluated}</div>
                 </div>
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">تحول من ALLOW ← BLOCK</div>
+                  <div className="text-[11px] text-slate-400">ALLOW → BLOCK Flips</div>
                   <div className="text-lg font-bold font-mono tabular-nums text-amber-400 mt-1">
                     {activeRun.summary.flipped_to_block}
                   </div>
                 </div>
                 <div className={`p-3 rounded-xl border ${subCls}`}>
-                  <div className="text-[11px] text-slate-400">معدل الحظر المحاكى</div>
+                  <div className="text-[11px] text-slate-400">Simulated Blocks</div>
                   <div className="text-lg font-bold font-mono tabular-nums text-rose-400 mt-1">
                     {activeRun.summary.simulated_blocks} / {activeRun.summary.total_evaluated}
                   </div>
@@ -389,7 +404,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
                 <div className={`p-3 rounded-xl border ${subCls}`}>
                   <div className="text-[11px] text-slate-400 flex items-center gap-1">
                     <DollarSign className="w-3 h-3 text-emerald-400" />
-                    <span>مخاطر مالية محمية</span>
+                    <span>Exposure Protected</span>
                   </div>
                   <div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
                     ${activeRun.summary.blast_radius_usd_saved.toLocaleString()}

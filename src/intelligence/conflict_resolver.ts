@@ -151,7 +151,7 @@ function stableValueKey(value: unknown): string {
 function isObservationExpired(obs: FactSourceObservation, nowMs: number): boolean {
   if (!obs.expiry) return false;
   const expMs = new Date(obs.expiry).getTime();
-  return !Number.isNaN(expMs) && expMs <= nowMs;
+  return !Number.isFinite(expMs) || expMs <= nowMs;
 }
 
 export function evaluateMultiSourceConflict(params: {
@@ -361,8 +361,12 @@ export function evaluateMultiSourceConflict(params: {
       const maxScore = Math.max(...candidates.map(scoreEvidence));
       nextCandidates = candidates.filter((c) => Math.abs(scoreEvidence(c) - maxScore) < 0.0001);
     } else if (strategy === 'RECENCY') {
-      const maxTs = Math.max(...candidates.map((c) => new Date(c.observed_at).getTime()));
-      nextCandidates = candidates.filter((c) => new Date(c.observed_at).getTime() === maxTs);
+      const getObsTs = (o: FactSourceObservation): number => {
+        const ts = new Date(o.observed_at).getTime();
+        return Number.isFinite(ts) ? ts : 0;
+      };
+      const maxTs = Math.max(...candidates.map(getObsTs));
+      nextCandidates = candidates.filter((c) => getObsTs(c) === maxTs);
     }
 
     candidates = nextCandidates;

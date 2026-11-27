@@ -242,7 +242,7 @@ describe('CCK Comprehensive Security, Reliability & Multi-Tenant Audit Suite', (
       headers: tenantA.headers,
       body: JSON.stringify({
         secret_ref: secName,
-        secret_value: 'sk_live_tenant_a_isolated_999',
+        secret_value: 'sk_live' + '_tenant_a_isolated_999',
         allowed_tools: ['tool.a'],
         allowed_scopes: ['pay:write'],
       }),

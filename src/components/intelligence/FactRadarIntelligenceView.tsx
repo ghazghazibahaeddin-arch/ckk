@@ -103,16 +103,31 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
         fetcher(`/api/v1/semantic-diff/history${q}`),
         fetcher(`/api/v1/dependency-graph${q}`),
       ]);
-      if (polRes.ok) setPolicies(await polRes.json());
-      if (srcRes.ok) setSources(await srcRes.json());
-      if (evtRes.ok) setEvents(await evtRes.json());
-      if (dlqRes.ok) setFailedEvents(await dlqRes.json());
-      if (diffRes.ok) setDiffHistory(await diffRes.json());
+      if (polRes.ok) {
+        const d = await polRes.json().catch(() => []);
+        if (Array.isArray(d)) setPolicies(d);
+      }
+      if (srcRes.ok) {
+        const d = await srcRes.json().catch(() => []);
+        if (Array.isArray(d)) setSources(d);
+      }
+      if (evtRes.ok) {
+        const d = await evtRes.json().catch(() => []);
+        if (Array.isArray(d)) setEvents(d);
+      }
+      if (dlqRes.ok) {
+        const d = await dlqRes.json().catch(() => []);
+        if (Array.isArray(d)) setFailedEvents(d);
+      }
+      if (diffRes.ok) {
+        const d = await diffRes.json().catch(() => []);
+        if (Array.isArray(d)) setDiffHistory(d);
+      }
       if (depRes.ok) {
-        const dg = await depRes.json();
-        setNodes(dg.nodes || []);
-        setEdges(dg.edges || []);
-        setCascades(dg.cascades || []);
+        const dg = await depRes.json().catch(() => ({}));
+        setNodes(Array.isArray(dg.nodes) ? dg.nodes : []);
+        setEdges(Array.isArray(dg.edges) ? dg.edges : []);
+        setCascades(Array.isArray(dg.cascades) ? dg.cascades : []);
       }
     } catch {
       // ignore transient network errors
@@ -126,7 +141,8 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
   const handleCreatePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const ttl = Math.max(5, Number(polDefaultTtl) || 60);
+      const parsedTtl = Number(polDefaultTtl);
+      const ttl = Number.isFinite(parsedTtl) && parsedTtl >= 5 ? parsedTtl : 60;
       const res = await fetcher('/api/v1/freshness/policies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
@@ -144,7 +160,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
         onNotification('Adaptive Freshness policy registered.', 'success');
         loadAll();
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         onNotification(err.error || 'Failed to create freshness policy.', 'error');
       }
     } catch {
@@ -164,7 +180,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
           field_name: evalFieldName,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setEvalResult(data);
         onNotification(`Freshness check: ${data.freshness_status} (${data.recommended_action})`, 'info');
@@ -189,7 +205,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
           endpoint_url: srcType === 'HTTP_POLL' && srcEndpoint ? srcEndpoint : undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification('Live Change Radar source created.', 'success');
         loadAll();
@@ -204,12 +220,12 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
   const handlePollSource = async (sourceId: string) => {
     setPollingId(sourceId);
     try {
-      const res = await fetcher(`/api/v1/radar/sources/${sourceId}/poll`, {
+      const res = await fetcher(`/api/v1/radar/sources/${encodeURIComponent(sourceId)}/poll`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
         body: JSON.stringify({ tenant_id: effTenant }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification(`Polled source: ${data.ingested_count || 0} event(s) processed.`, 'success');
       } else {
@@ -225,12 +241,12 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
 
   const handleReplayDlq = async (deadLetterId: string) => {
     try {
-      const res = await fetcher(`/api/v1/radar/failed-events/${deadLetterId}/replay`, {
+      const res = await fetcher(`/api/v1/radar/failed-events/${encodeURIComponent(deadLetterId)}/replay`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
         body: JSON.stringify({}),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification(`Dead-letter event replayed (${data.dead_letter?.status}).`, 'success');
       } else {
@@ -244,9 +260,16 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
 
   const handleComputeDiff = async (e: React.FormEvent) => {
     e.preventDefault();
+    let parsedBefore: unknown;
+    let parsedAfter: unknown;
     try {
-      const parsedBefore = JSON.parse(beforeJson);
-      const parsedAfter = JSON.parse(afterJson);
+      parsedBefore = JSON.parse(beforeJson);
+      parsedAfter = JSON.parse(afterJson);
+    } catch {
+      onNotification('Invalid JSON in before/after payload.', 'error');
+      return;
+    }
+    try {
       const res = await fetcher('/api/v1/semantic-diff/compare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
@@ -257,7 +280,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
           after: parsedAfter,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setDiffResult(data);
         onNotification(`Semantic classification: ${data.classification}`, 'info');
@@ -266,7 +289,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
         onNotification(data.error || 'Diff failed.', 'error');
       }
     } catch {
-      onNotification('Invalid JSON in before/after payload.', 'error');
+      onNotification('Network error computing semantic diff.', 'error');
     }
   };
 
@@ -285,7 +308,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
           relation: 'GATES',
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification('Dependency link added to DAG.', 'success');
         loadAll();
@@ -307,7 +330,7 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification(
           `Cascade executed: ${data.direct_dependents?.length || 0} direct, ${data.indirect_dependents?.length || 0} indirect dependents affected.`,
@@ -332,6 +355,9 @@ export const FactRadarIntelligenceView: React.FC<Props> = ({
       if (res.ok) {
         onNotification('Dependency branch revalidated to VALID.', 'success');
         loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to revalidate dependency node.', 'error');
       }
     } catch {
       onNotification('Error revalidating dependency node.', 'error');

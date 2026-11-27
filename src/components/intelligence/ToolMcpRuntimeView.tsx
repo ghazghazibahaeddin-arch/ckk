@@ -91,12 +91,12 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
         fetcher(`/api/v1/mcp/gateway/upstreams${q}`),
         fetcher(`/api/v1/mcp/gateway/invocations${q}`),
       ]);
-      if (idRes.ok) setIdentities(await idRes.json());
-      if (driftRes.ok) setDrifts(await driftRes.json());
-      if (grRes.ok) setGrants(await grRes.json());
-      if (graphRes.ok) setGraphSummary(await graphRes.json());
-      if (upRes.ok) setUpstreams(await upRes.json());
-      if (invRes.ok) setInvocations(await invRes.json());
+      if (idRes.ok) { const d = await idRes.json().catch(() => []); if (Array.isArray(d)) setIdentities(d); }
+      if (driftRes.ok) { const d = await driftRes.json().catch(() => []); if (Array.isArray(d)) setDrifts(d); }
+      if (grRes.ok) { const d = await grRes.json().catch(() => []); if (Array.isArray(d)) setGrants(d); }
+      if (graphRes.ok) { const d = await graphRes.json().catch(() => null); if (d) setGraphSummary(d); }
+      if (upRes.ok) { const d = await upRes.json().catch(() => []); if (Array.isArray(d)) setUpstreams(d); }
+      if (invRes.ok) { const d = await invRes.json().catch(() => []); if (Array.isArray(d)) setInvocations(d); }
     } catch {
       // ignore transient network errors
     }
@@ -105,6 +105,13 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
   useEffect(() => {
     loadAll();
   }, [effTenant]);
+
+  useEffect(() => {
+    if (agents.length > 0) {
+      if (!grantAgentId || grantAgentId === 'agt-console') setGrantAgentId(agents[0].agent_id);
+      if (!invokeAgentId || invokeAgentId === 'agt-console') setInvokeAgentId(agents[0].agent_id);
+    }
+  }, [agents, grantAgentId, invokeAgentId]);
 
   const handleRegisterTool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,7 +131,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
           identity_source: 'OBSERVED',
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         if (data.drift) {
           onNotification(`Tool drift detected (${data.drift.severity} -> ${data.drift.recommended_action})!`, 'error');
@@ -142,7 +149,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
 
   const handleApproveIdentity = async (id: string) => {
     try {
-      const res = await fetcher(`/api/v1/tools/identities/${id}/approve`, {
+      const res = await fetcher(`/api/v1/tools/identities/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
         body: JSON.stringify({ reviewer: 'console-supervisor' }),
@@ -151,7 +158,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
         onNotification('Tool snapshot approved and drift findings resolved.', 'success');
         loadAll();
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         onNotification(err.error || 'Approval failed.', 'error');
       }
     } catch {
@@ -179,7 +186,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
         onNotification('Explicit least-privilege grant issued.', 'success');
         loadAll();
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         onNotification(err.error || 'Failed to create permission grant.', 'error');
       }
     } catch {
@@ -189,13 +196,16 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
 
   const handleRevokeGrant = async (grantId: string) => {
     try {
-      const res = await fetcher(`/api/v1/permissions/grants/${grantId}/revoke`, {
+      const res = await fetcher(`/api/v1/permissions/grants/${encodeURIComponent(grantId)}/revoke`, {
         method: 'POST',
         headers: { 'x-tenant-id': effTenant },
       });
       if (res.ok) {
         onNotification('Permission grant revoked immediately.', 'info');
         loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to revoke grant.', 'error');
       }
     } catch {
       onNotification('Error revoking grant.', 'error');
@@ -216,10 +226,12 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
           requested_scopes: grantScopes.split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setPermEvalResult(data);
         onNotification(`Permission Graph verdict: ${data.allowed ? 'ALLOWED' : 'BLOCKED'}`, data.allowed ? 'success' : 'error');
+      } else {
+        onNotification(data.error || 'Permission evaluation failed.', 'error');
       }
     } catch {
       onNotification('Error evaluating permission graph.', 'error');
@@ -241,7 +253,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
           endpoint_url: upTransport === 'HTTP_JSONRPC' ? upEndpoint : undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onNotification(`Upstream MCP tool "${data.tool_name}" registered on Gateway.`, 'success');
         loadAll();
@@ -256,7 +268,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
   const handleToggleUpstream = async (up: McpUpstreamToolRecord) => {
     const next = up.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
     try {
-      const res = await fetcher(`/api/v1/mcp/gateway/upstreams/${up.upstream_id}/status`, {
+      const res = await fetcher(`/api/v1/mcp/gateway/upstreams/${encodeURIComponent(up.upstream_id)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
         body: JSON.stringify({ status: next }),
@@ -264,6 +276,9 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
       if (res.ok) {
         onNotification(`Upstream tool set to ${next}.`, 'info');
         loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onNotification(err.error || 'Failed to update upstream status.', 'error');
       }
     } catch {
       onNotification('Error updating upstream status.', 'error');
@@ -272,8 +287,14 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
 
   const handleInvokeGateway = async (e: React.FormEvent) => {
     e.preventDefault();
+    let parsedArgs: unknown;
     try {
-      const parsedArgs = JSON.parse(invokeArgs || '{}');
+      parsedArgs = JSON.parse(invokeArgs || '{}');
+    } catch {
+      onNotification('Invalid JSON in gateway tool arguments.', 'error');
+      return;
+    }
+    try {
       const res = await fetcher('/api/v1/mcp/gateway/invoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': effTenant },
@@ -285,7 +306,11 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
           arguments: parsedArgs,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotification(data.error || 'Gateway invocation failed.', 'error');
+        return;
+      }
       setLastInvokeResult(data);
       onNotification(
         data.allowed
@@ -295,7 +320,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
       );
       loadAll();
     } catch {
-      onNotification('Invalid JSON arguments or gateway invocation failure.', 'error');
+      onNotification('Network error invoking MCP gateway.', 'error');
     }
   };
 
@@ -508,7 +533,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {inv.pipeline_stages.map((st, idx) => (
+                    {(inv.pipeline_stages || []).map((st, idx) => (
                       <span
                         key={idx}
                         className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
@@ -608,7 +633,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className={`font-mono text-[10px] truncate ${mutedCls}`}>
-                    SHA256: {id.current_fingerprint} &bull; Source: {id.identity_source} &bull; Snapshots: {id.history.length}
+                    SHA256: {id.current_fingerprint} &bull; Source: {id.identity_source} &bull; Snapshots: {(id.history || []).length}
                   </div>
                 </div>
               ))}
@@ -633,13 +658,13 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1">
-                    {d.drift_types.map((dt) => (
+                    {(d.drift_types || []).map((dt) => (
                       <span key={dt} className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[10px]">
                         {dt}
                       </span>
                     ))}
                   </div>
-                  <div className={`text-[11px] ${mutedCls}`}>{d.explanation.join(' | ')}</div>
+                  <div className={`text-[11px] ${mutedCls}`}>{(d.explanation || []).join(' | ')}</div>
                   <div className="font-mono text-[10px]">
                     Status: {d.resolved ? `RESOLVED by ${d.resolved_by}` : 'ACTIVE DRIFT'}
                   </div>
@@ -768,7 +793,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
                         {g.agent_id} &rarr; {g.tool_id} ({g.action})
                       </div>
                       <div className={`font-mono text-[11px] ${mutedCls}`}>
-                        Resource: {g.resource_pattern} &bull; Scopes: [{g.scopes.join(', ')}] &bull; Origin: {g.origin}
+                        Resource: {g.resource_pattern} &bull; Scopes: [{(g.scopes || []).join(', ')}] &bull; Origin: {g.origin}
                       </div>
                     </div>
                     {g.revoked ? (

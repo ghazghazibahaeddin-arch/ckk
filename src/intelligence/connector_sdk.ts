@@ -167,6 +167,9 @@ export async function runConnectorTestHarness(params: {
 }): Promise<ConnectorHarnessReport> {
   const { connector, tenantId, target = 'entity:test-item' } = params;
   const results: ConnectorHarnessCaseResult[] = [];
+  const declaredCaps = Array.isArray(connector.manifest.declared_capabilities)
+    ? connector.manifest.declared_capabilities
+    : [];
   const verifiedCaps = new Set<ConnectorDeclaredCapability>();
   const fakeSecretToken = `cck_test_secret_${crypto.randomBytes(6).toString('hex')}`;
   let credentialsLeaked = false;
@@ -210,7 +213,7 @@ export async function runConnectorTestHarness(params: {
       Boolean(connector.manifest.connector_id) &&
       health.version === connector.manifest.version &&
       !containsRawSecret(connector.manifest, [fakeSecretToken]);
-    if (ok && connector.manifest.declared_capabilities.includes('HEALTH_CHECK')) {
+    if (ok && declaredCaps.includes('HEALTH_CHECK')) {
       verifiedCaps.add('HEALTH_CHECK');
     }
     return {
@@ -259,10 +262,10 @@ export async function runConnectorTestHarness(params: {
     secret_lease: { lease_id: 'seclease_valid', token: 'valid_harness_lease_ok' },
   };
   const validFetch = await connector.fetch(validCtx, target);
-  if (validFetch.ok && connector.manifest.declared_capabilities.includes('READ')) {
+  if (validFetch.ok && declaredCaps.includes('READ')) {
     verifiedCaps.add('READ');
   }
-  if (validFetch.next_cursor && connector.manifest.declared_capabilities.includes('CURSOR_PAGINATION')) {
+  if (validFetch.next_cursor && declaredCaps.includes('CURSOR_PAGINATION')) {
     verifiedCaps.add('CURSOR_PAGINATION');
   }
 
@@ -283,7 +286,7 @@ export async function runConnectorTestHarness(params: {
     const duplicateSuppressed = seenKeys.has(
       validFetch.items[0]?.idempotency_key || `${validFetch.items[0]?.entity_id}:${validFetch.items[0]?.field_name}:v${validFetch.items[0]?.version ?? 1}`
     );
-    if (dedupWorks && duplicateSuppressed && connector.manifest.declared_capabilities.includes('IDEMPOTENCY')) {
+    if (dedupWorks && duplicateSuppressed && declaredCaps.includes('IDEMPOTENCY')) {
       verifiedCaps.add('IDEMPOTENCY');
     }
     return {
@@ -311,7 +314,7 @@ export async function runConnectorTestHarness(params: {
   await runCase('RATE_LIMIT_HANDLING', async () => {
     const rl = connector.handleRateLimit(30);
     const ok = rl.backoff_ms >= 1000 && typeof rl.should_retry === 'boolean';
-    if (ok && connector.manifest.declared_capabilities.includes('RATE_LIMIT_BACKOFF')) {
+    if (ok && declaredCaps.includes('RATE_LIMIT_BACKOFF')) {
       verifiedCaps.add('RATE_LIMIT_BACKOFF');
     }
     return {
@@ -345,11 +348,11 @@ export async function runConnectorTestHarness(params: {
       ev.length > 0 &&
       facts.every((f) => f.entity_id && f.field_name && f.ttl_seconds > 0) &&
       ev.every((e) => e.payload_hash.length === 64);
-    if (valid && connector.verify && connector.manifest.declared_capabilities.includes('VERIFY_SOURCE')) {
+    if (valid && connector.verify && declaredCaps.includes('VERIFY_SOURCE')) {
       const ver = await connector.verify(validCtx, target);
       if (ver.verified) verifiedCaps.add('VERIFY_SOURCE');
     }
-    if (valid && connector.subscribeChanges && connector.manifest.declared_capabilities.includes('SUBSCRIBE_CHANGES')) {
+    if (valid && connector.subscribeChanges && declaredCaps.includes('SUBSCRIBE_CHANGES')) {
       const sub = await connector.subscribeChanges(validCtx, target);
       if (sub.active) verifiedCaps.add('SUBSCRIBE_CHANGES');
     }
@@ -416,7 +419,7 @@ export async function runConnectorTestHarness(params: {
   const passedTests = results.filter((r) => r.passed).length;
   const failedTests = results.length - passedTests;
   const verifiedList = Array.from(verifiedCaps);
-  const unverifiedList = connector.manifest.declared_capabilities.filter((c) => !verifiedCaps.has(c));
+  const unverifiedList = declaredCaps.filter((c) => !verifiedCaps.has(c));
 
   return {
     report_id: `chr-${crypto.randomUUID().slice(0, 10)}`,
@@ -427,7 +430,7 @@ export async function runConnectorTestHarness(params: {
     total_tests: results.length,
     passed_tests: passedTests,
     failed_tests: failedTests,
-    declared_capabilities: connector.manifest.declared_capabilities,
+    declared_capabilities: declaredCaps,
     verified_capabilities: verifiedList,
     unverified_capabilities: unverifiedList,
     test_results: results,

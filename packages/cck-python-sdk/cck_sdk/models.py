@@ -67,6 +67,7 @@ class ExecutionVerdict:
     remediation_suggestions: List[str] = field(default_factory=list)
     evaluated_at: Optional[str] = None
     shadow_mode: bool = False
+    receipt_id: Optional[str] = None
 
 
 @dataclass

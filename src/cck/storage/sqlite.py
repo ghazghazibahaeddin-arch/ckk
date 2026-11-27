@@ -1,7 +1,9 @@
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import aiosqlite
 
@@ -73,20 +75,24 @@ class SQLiteStorageBackend(StorageBackend):
                     )
                     await conn.commit()
 
-            # Seed default admin user if empty
+            # Seed default admin user if empty (only when CCK_ADMIN_PASSWORD is configured)
             async with conn.execute("SELECT COUNT(*) AS cnt FROM cck_users;") as cur:
                 row = await cur.fetchone()
                 if row and row["cnt"] == 0:
-                    now = datetime.now(timezone.utc).isoformat()
-                    pwd_hash = hashlib.sha256(b"admin123456").hexdigest()
-                    await conn.execute(
-                        """
-                        INSERT INTO cck_users (user_id, username, password_hash, display_name, role, tenant_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?);
-                        """,
-                        ("usr-admin-01", "admin", pwd_hash, "Security Operator", "admin", "tenant-corp-acme", now),
-                    )
-                    await conn.commit()
+                    configured_pwd = os.environ.get("CCK_ADMIN_PASSWORD", "")
+                    if configured_pwd:
+                        now = datetime.now(timezone.utc).isoformat()
+                        salt = os.urandom(16).hex()
+                        dk = hashlib.scrypt(configured_pwd.encode(), salt=salt.encode(), n=16384, r=8, p=1).hex()
+                        pwd_hash = f"scrypt${salt}${dk}"
+                        await conn.execute(
+                            """
+                            INSERT INTO cck_users (user_id, username, password_hash, display_name, role, tenant_id, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?);
+                            """,
+                            ("usr-admin-01", "admin", pwd_hash, "Security Operator", "admin", "tenant-corp-acme", now),
+                        )
+                        await conn.commit()
 
             # Seed sample pending approval if empty
             async with conn.execute("SELECT COUNT(*) AS cnt FROM cck_approvals;") as cur:
@@ -118,13 +124,14 @@ class SQLiteStorageBackend(StorageBackend):
                 row = await cur.fetchone()
                 if row and row["cnt"] == 0:
                     now = datetime.now(timezone.utc).isoformat()
-                    key_hash = hashlib.sha256(b"cck_live_prod_secret_token_12345").hexdigest()
+                    seed_token = f"cck_live_seed_{uuid4().hex}".encode()
+                    key_hash = hashlib.sha256(seed_token).hexdigest()
                     await conn.execute(
                         """
                         INSERT INTO cck_api_keys (key_id, project_id, name, key_prefix, key_hash, created_at, is_active)
                         VALUES (?, ?, ?, ?, ?, ?, 1);
                         """,
-                        ("key-prod-01", "proj-default", "Production Agent Service Key", "cck_live_prod...", key_hash, now),
+                        ("key-prod-01", "proj-default", "Production Agent Service Key", "cck_live_seed...", key_hash, now),
                     )
                     await conn.commit()
 
@@ -140,7 +147,7 @@ class SQLiteStorageBackend(StorageBackend):
                         VALUES (?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
-                            "evi-order-1099-01",
+                            "evi_order_1099_01",
                             "order:1099",
                             "status",
                             json.dumps({"order_id": "1099", "payment_status": "captured", "amount": 149.0}),
@@ -163,7 +170,7 @@ class SQLiteStorageBackend(StorageBackend):
                             now,
                             1,
                             "VALID",
-                            "evi-order-1099-01",
+                            "evi_order_1099_01",
                             300.0,
                             hashlib.sha256(b"order:1099.status=paid").hexdigest(),
                         ),
@@ -1017,14 +1024,20 @@ class SQLiteStorageBackend(StorageBackend):
         except Exception as exc:
             raise StorageError(f"Failed to save API key: {exc}") from exc
 
-    async def revoke_api_key(self, key_id: str) -> bool:
-        """Revoke an API key."""
+    async def revoke_api_key(self, key_id: str, project_id: str | None = None) -> bool:
+        """Revoke an API key, optionally scoped to a specific project."""
         try:
             conn = await self._get_conn()
-            cursor = await conn.execute(
-                "UPDATE cck_api_keys SET is_active = 0 WHERE key_id = ?;",
-                (key_id,),
-            )
+            if project_id is not None:
+                cursor = await conn.execute(
+                    "UPDATE cck_api_keys SET is_active = 0 WHERE key_id = ? AND project_id = ?;",
+                    (key_id, project_id),
+                )
+            else:
+                cursor = await conn.execute(
+                    "UPDATE cck_api_keys SET is_active = 0 WHERE key_id = ?;",
+                    (key_id,),
+                )
             await conn.commit()
             return cursor.rowcount > 0
         except Exception as exc:

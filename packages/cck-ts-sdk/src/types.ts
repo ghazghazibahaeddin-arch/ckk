@@ -56,7 +56,7 @@ export interface ExecutionVerdict {
 export interface DecisionReceipt {
   receipt_id: string;
   action_id: string;
-  decision: VerdictDecision;
+  decision: VerdictDecision | string;
   agent_id: string;
   tenant_id: string;
   project_id: string;
@@ -67,6 +67,13 @@ export interface DecisionReceipt {
   rule_name: string;
   receipt_hash: string;
   verified_chain_status: boolean;
+  status?: VerdictDecision | string;
+  action?: { capability?: string; target?: string; command?: string; severity?: string };
+  verdict?: { decision?: VerdictDecision | string; risk_score?: number; reasoning?: string };
+  matched_policies?: Array<{ rule_id: string; name: string }>;
+  audit_ref?: { audit_id?: string; action_hash?: string; previous_hash?: string };
+  proof?: { hmac_signature?: string; payload_digest?: string };
+  shareable_token?: string;
 }
 
 export interface HeartbeatResult {

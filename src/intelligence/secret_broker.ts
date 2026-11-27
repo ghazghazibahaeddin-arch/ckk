@@ -23,7 +23,7 @@ import type {
 // Runtime broker wrapping key derived once per process (or from CCK_BROKER_MASTER_KEY)
 const PROCESS_BROKER_KEY = crypto
   .createHash('sha256')
-  .update(process.env.CCK_BROKER_MASTER_KEY || process.env.CCK_SIGNING_SECRET || 'cck-ephemeral-broker-key-v1-local')
+  .update(process.env.CCK_BROKER_MASTER_KEY || process.env.CCK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex'))
   .digest();
 
 function encryptSecretValue(plaintext: string): RegisteredSecretRecord['encrypted_envelope'] {
@@ -186,10 +186,13 @@ export function issueEphemeralSecretLease(params: {
     return { ok: false, outcome: 'DENIED_REVOKED', reason };
   }
 
-  if (secret.expires_at && new Date(secret.expires_at).getTime() <= nowMs) {
-    const reason = `Secret Broker DENY: secret_ref "${params.secretRef}" expired at ${secret.expires_at}.`;
-    recordAudit('DENIED_EXPIRED', reason);
-    return { ok: false, outcome: 'DENIED_EXPIRED', reason };
+  if (secret.expires_at) {
+    const secretExpMs = new Date(secret.expires_at).getTime();
+    if (!Number.isFinite(secretExpMs) || secretExpMs <= nowMs) {
+      const reason = `Secret Broker DENY: secret_ref "${params.secretRef}" expired at ${secret.expires_at}.`;
+      recordAudit('DENIED_EXPIRED', reason);
+      return { ok: false, outcome: 'DENIED_EXPIRED', reason };
+    }
   }
 
   const toolPermitted = secret.allowed_tools.some((t) => matchesScopePattern(t, params.toolId));
@@ -213,7 +216,8 @@ export function issueEphemeralSecretLease(params: {
     return { ok: false, outcome: 'DENIED_SCOPE', reason };
   }
 
-  const ttl = Math.max(5, Math.min(300, params.ttlSeconds ?? 60));
+  const rawTtl = Number.isFinite(params.ttlSeconds) ? (params.ttlSeconds as number) : 60;
+  const ttl = Math.max(5, Math.min(300, rawTtl));
   const lease: EphemeralSecretLease = {
     lease_id: `seclease_${crypto.randomUUID().slice(0, 12)}`,
     secret_ref: secret.secret_ref,
@@ -267,7 +271,8 @@ export function resolveEphemeralLeaseForExecution(params: {
   if (lease.revoked) {
     return { ok: false, reason: `Ephemeral lease "${params.leaseId}" has been revoked (${lease.revoke_reason || 'revoked'}).` };
   }
-  if (new Date(lease.expires_at).getTime() <= nowMs) {
+  const leaseExpMs = new Date(lease.expires_at).getTime();
+  if (!Number.isFinite(leaseExpMs) || leaseExpMs <= nowMs) {
     lease.revoked = true;
     lease.revoked_at = new Date(nowMs).toISOString();
     lease.revoke_reason = 'TTL_EXPIRED';
@@ -275,7 +280,8 @@ export function resolveEphemeralLeaseForExecution(params: {
   }
 
   const secret = params.secrets.find((s) => s.secret_ref === lease.secret_ref && s.tenant_id === params.tenantId);
-  if (!secret || secret.revoked || (secret.expires_at && new Date(secret.expires_at).getTime() <= nowMs)) {
+  const secretExpMs = secret?.expires_at ? new Date(secret.expires_at).getTime() : Infinity;
+  if (!secret || secret.revoked || (secret.expires_at && (!Number.isFinite(secretExpMs) || secretExpMs <= nowMs))) {
     return { ok: false, reason: `Underlying secret "${lease.secret_ref}" is missing, expired, or revoked.` };
   }
 

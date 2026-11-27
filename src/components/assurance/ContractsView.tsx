@@ -6,9 +6,7 @@ import {
   Search,
   Plus,
   RefreshCw,
-  ExternalLink,
   CheckCircle2,
-  XCircle,
   AlertTriangle,
   Clock,
   Layers,
@@ -35,19 +33,20 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onRefresh,
   tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
   borderSubtle,
 }) => {
-  const [selectedContract, setSelectedContract] = useState<ActionContractRecord | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showExecuteModal, setShowExecuteModal] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [compensatingId, setCompensatingId] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<any | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // New Contract Form
   const [newForm, setNewForm] = useState({
@@ -72,6 +71,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const handleCreateContract = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
       const res = await fetcher('/api/v1/contracts', {
@@ -79,28 +81,35 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...newForm,
+          spending_ceiling: Number.isFinite(Number(newForm.spending_ceiling)) ? Number(newForm.spending_ceiling) : 0,
           tenant_id: tenantId,
           required_evidence: newForm.required_evidence.split(',').map((s) => s.trim()).filter(Boolean),
           applicable_invariants: newForm.applicable_invariants.split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });
-      if (res.ok) {
-        setShowNewModal(false);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to create contract (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to create contract:', err);
+      setShowNewModal(false);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to create contract');
+    } finally {
+      setCreating(false);
     }
   };
 
   const handleExecuteContract = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!execForm.contract_id) return;
+    if (!execForm.contract_id || executing) return;
     setExecuting(true);
     setActionResult(null);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/contracts/${execForm.contract_id}/execute`, {
+      const amountVal = Number(execForm.amount);
+      const res = await fetcher(`/api/v1/contracts/${encodeURIComponent(execForm.contract_id)}/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -109,16 +118,16 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           parameters: {
             order_id: execForm.order_id,
             entity_id: execForm.order_id,
-            amount: Number(execForm.amount),
+            amount: Number.isFinite(amountVal) ? amountVal : 0,
             currency: 'USD',
           },
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setActionResult({ status: res.status, data });
       onRefresh();
     } catch (err: any) {
-      setActionResult({ status: 500, data: { error: err.message } });
+      setActionResult({ status: 500, data: { error: err?.message || 'Execution failed' } });
     } finally {
       setExecuting(false);
     }
@@ -126,18 +135,21 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const handleProbeExternal = async (executionId: string) => {
     setProbingId(executionId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/contracts/executions/${executionId}/probe-external`, {
+      const res = await fetcher(`/api/v1/contracts/executions/${encodeURIComponent(executionId)}/probe-external`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ simulated_outcome: 'SUCCEEDED' }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to probe external status (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to probe external status:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to probe external status');
     } finally {
       setProbingId(null);
     }
@@ -145,18 +157,21 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const handleCompensate = async (executionId: string) => {
     setCompensatingId(executionId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/contracts/executions/${executionId}/compensate`, {
+      const res = await fetcher(`/api/v1/contracts/executions/${encodeURIComponent(executionId)}/compensate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Manual supervisor rollback via UI console' }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to compensate execution (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to compensate execution:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to compensate execution');
     } finally {
       setCompensatingId(null);
     }
@@ -248,6 +263,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
+
       {/* Contracts Table */}
       <div className={`rounded-2xl border overflow-hidden ${bgCard}`}>
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
@@ -285,9 +307,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     <td className="py-3 px-4 font-semibold text-slate-200">{c.action_capability || c.permitted_action}</td>
                     <td className="py-3 px-4 text-slate-300">{c.target_resource}</td>
                     <td className="py-3 px-4 text-emerald-400 font-bold">
-                      {(c.spending_ceiling ?? c.auth_limit?.max_total_value ?? (c.auth_limit as any)?.spending_ceiling)
-                        ? `$${c.spending_ceiling ?? c.auth_limit?.max_total_value ?? (c.auth_limit as any)?.spending_ceiling}`
-                        : 'Unlimited'}
+                      {(() => {
+                        const ceiling = c.spending_ceiling ?? c.auth_limit?.max_total_value ?? (c.auth_limit as any)?.spending_ceiling;
+                        return ceiling !== undefined && ceiling !== null ? `$${ceiling}` : 'Unlimited';
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-slate-400">
                       {c.applicable_invariants?.map((inv) => (
@@ -492,7 +515,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   <input
                     type="number"
                     value={execForm.amount}
-                    onChange={(e) => setExecForm({ ...execForm, amount: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setExecForm({ ...execForm, amount: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-xl border font-mono ${bgSubtle} ${borderSubtle}`}
                     required
                   />
@@ -528,8 +554,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       Idempotency matched! Replayed previous result without duplicate external execution.
                     </div>
                   )}
-                  {actionResult.data.reason && (
-                    <div className="text-[11px] font-sans mt-1 text-slate-300">{actionResult.data.reason}</div>
+                  {(actionResult.data.reason || actionResult.data.error) && (
+                    <div className="text-[11px] font-sans mt-1 text-slate-300">
+                      {actionResult.data.reason || actionResult.data.error}
+                    </div>
                   )}
                 </div>
               )}
@@ -598,7 +626,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 <input
                   type="number"
                   value={newForm.spending_ceiling}
-                  onChange={(e) => setNewForm({ ...newForm, spending_ceiling: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setNewForm({ ...newForm, spending_ceiling: Number.isFinite(v) ? v : 0 });
+                  }}
                   className={`w-full px-3 py-2 rounded-xl border font-mono ${bgSubtle} ${borderSubtle}`}
                   required
                 />
@@ -644,9 +675,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
+                  disabled={creating}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                 >
-                  Create Contract
+                  {creating ? 'Creating...' : 'Create Contract'}
                 </button>
               </div>
             </form>

@@ -5,11 +5,9 @@ import {
   Plus,
   RefreshCw,
   Calculator,
-  AlertTriangle,
   CheckCircle2,
   XCircle,
   RotateCcw,
-  Sparkles,
   Zap,
 } from 'lucide-react';
 import type { BudgetPolicyRecord, CostEstimate } from '../../governance/types';
@@ -31,13 +29,14 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
   onRefresh,
   tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
   borderSubtle,
 }) => {
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [estimateResult, setEstimateResult] = useState<CostEstimate | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -65,7 +64,9 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
 
   const handleEstimate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (estimating) return;
     setEstimating(true);
+    setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
       const res = await fetcher('/api/v1/budgets/estimate', {
@@ -73,15 +74,17 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model_id: estForm.model_id,
-          estimated_input_tokens: Number(estForm.input_tokens),
-          estimated_output_tokens: Number(estForm.output_tokens),
-          tool_calls_count: Number(estForm.tool_calls),
+          estimated_input_tokens: Number.isFinite(Number(estForm.input_tokens)) ? Number(estForm.input_tokens) : 0,
+          estimated_output_tokens: Number.isFinite(Number(estForm.output_tokens)) ? Number(estForm.output_tokens) : 0,
+          tool_calls_count: Number.isFinite(Number(estForm.tool_calls)) ? Number(estForm.tool_calls) : 0,
         }),
       });
-      const data = await res.json();
-      setEstimateResult(data.estimate);
-    } catch {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Cost estimation failed (${res.status})`);
+      setEstimateResult(data.estimate || null);
+    } catch (err: any) {
       setEstimateResult(null);
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to estimate execution cost' });
     } finally {
       setEstimating(false);
     }
@@ -89,6 +92,8 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
 
   const handleCreateBudget = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
@@ -100,42 +105,45 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
           scope_type: createForm.scope_type,
           scope_id: createForm.scope_id,
           limits: {
-            max_budget_usd: Number(createForm.max_budget_usd),
-            max_model_calls: Number(createForm.max_model_calls),
-            max_tool_calls: Number(createForm.max_tool_calls),
-            max_retries: Number(createForm.max_retries),
-            max_delegation_depth: Number(createForm.max_delegation_depth),
-            max_execution_timeout_ms: Number(createForm.max_execution_timeout_ms),
-            max_concurrent_runs: Number(createForm.max_concurrent_runs),
+            max_budget_usd: Number(createForm.max_budget_usd) || 0,
+            max_model_calls: Number(createForm.max_model_calls) || 0,
+            max_tool_calls: Number(createForm.max_tool_calls) || 0,
+            max_retries: Number(createForm.max_retries) || 0,
+            max_delegation_depth: Number(createForm.max_delegation_depth) || 0,
+            max_execution_timeout_ms: Number(createForm.max_execution_timeout_ms) || 30000,
+            max_concurrent_runs: Number(createForm.max_concurrent_runs) || 1,
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create budget');
-      setActionMsg({ type: 'success', text: `Budget policy ${data.budget.budget_id} configured.` });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to create budget (${res.status})`);
+      setActionMsg({ type: 'success', text: `Budget policy ${data.budget?.budget_id || 'new'} configured.` });
       setShowCreateModal(false);
       onRefresh();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to create budget' });
+    } finally {
+      setCreating(false);
     }
   };
 
   const handleResetBudget = async (budgetId: string) => {
+    if (!budgetId) return;
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/budgets/${budgetId}/reset`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to reset budget');
+      const res = await fetcher(`/api/v1/budgets/${encodeURIComponent(budgetId)}/reset`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to reset budget (${res.status})`);
       setActionMsg({ type: 'success', text: `Budget ${budgetId} reset to 0 spent and restored to ACTIVE.` });
       onRefresh();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to reset budget' });
     }
   };
 
-  const totalSpent = budgets.reduce((acc, b) => acc + (b.usage?.spent_usd || 0), 0);
-  const totalBudgetCap = budgets.reduce((acc, b) => acc + (b.limits?.max_budget_usd || 0), 0);
+  const totalSpent = budgets.reduce((acc, b) => acc + Number(b.usage?.spent_usd ?? 0), 0);
+  const totalBudgetCap = budgets.reduce((acc, b) => acc + Number(b.limits?.max_budget_usd ?? 0), 0);
   const activeCount = budgets.filter((b) => b.status === 'ACTIVE').length;
   const haltedCount = budgets.filter((b) => b.status === 'HALTED' || b.status === 'EXHAUSTED').length;
 
@@ -226,9 +234,10 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               <div className="p-8 text-center text-sm text-muted-foreground">No budget policies found.</div>
             ) : (
               budgets.map((b) => {
-                const spent = b.usage?.spent_usd || 0;
-                const max = b.limits?.max_budget_usd || 1;
-                const pct = Math.min(100, (spent / max) * 100);
+                const spent = Number(b.usage?.spent_usd ?? 0);
+                const max = Number(b.limits?.max_budget_usd ?? 0);
+                const pct = max > 0 ? Math.min(100, Math.max(0, (spent / max) * 100)) : (spent > 0 ? 100 : 0);
+                const remaining = Math.max(0, max - spent);
                 const isHalted = b.status === 'HALTED' || b.status === 'EXHAUSTED';
 
                 return (
@@ -265,7 +274,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                       <div className="flex justify-between text-xs">
                         <span className="text-muted-foreground">Spent: ${spent.toFixed(4)}</span>
                         <span className="font-semibold text-zinc-300">
-                          ${(max - spent).toFixed(4)} remaining of ${max.toFixed(2)}
+                          ${remaining.toFixed(4)} remaining of ${max.toFixed(2)}
                         </span>
                       </div>
                       <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
@@ -400,7 +409,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Projected Cost:</span>
                 <span className="font-mono text-amber-400 font-bold text-sm">
-                  ${estimateResult.estimated_cost_usd.toFixed(6)} USD
+                  ${Number(estimateResult.estimated_cost_usd ?? 0).toFixed(6)} USD
                 </span>
               </div>
               <div className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800">
@@ -453,9 +462,13 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   <input
                     type="number"
                     step="0.01"
+                    min={0}
                     required
                     value={createForm.max_budget_usd}
-                    onChange={(e) => setCreateForm({ ...createForm, max_budget_usd: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCreateForm({ ...createForm, max_budget_usd: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-lg border ${borderSubtle} ${bgSubtle}`}
                   />
                 </div>
@@ -463,9 +476,13 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   <label className="block text-xs font-medium text-muted-foreground mb-1">Max Model Calls</label>
                   <input
                     type="number"
+                    min={0}
                     required
                     value={createForm.max_model_calls}
-                    onChange={(e) => setCreateForm({ ...createForm, max_model_calls: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCreateForm({ ...createForm, max_model_calls: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-lg border ${borderSubtle} ${bgSubtle}`}
                   />
                 </div>
@@ -476,8 +493,12 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   <label className="block text-xs font-medium text-muted-foreground mb-1">Max Tool Calls</label>
                   <input
                     type="number"
+                    min={0}
                     value={createForm.max_tool_calls}
-                    onChange={(e) => setCreateForm({ ...createForm, max_tool_calls: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCreateForm({ ...createForm, max_tool_calls: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-lg border ${borderSubtle} ${bgSubtle}`}
                   />
                 </div>
@@ -485,8 +506,12 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   <label className="block text-xs font-medium text-muted-foreground mb-1">Max Retries</label>
                   <input
                     type="number"
+                    min={0}
                     value={createForm.max_retries}
-                    onChange={(e) => setCreateForm({ ...createForm, max_retries: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCreateForm({ ...createForm, max_retries: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-lg border ${borderSubtle} ${bgSubtle}`}
                   />
                 </div>
@@ -494,8 +519,12 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   <label className="block text-xs font-medium text-muted-foreground mb-1">Concurrent Runs</label>
                   <input
                     type="number"
+                    min={1}
                     value={createForm.max_concurrent_runs}
-                    onChange={(e) => setCreateForm({ ...createForm, max_concurrent_runs: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCreateForm({ ...createForm, max_concurrent_runs: Number.isFinite(v) ? v : 1 });
+                    }}
                     className={`w-full px-3 py-2 rounded-lg border ${borderSubtle} ${bgSubtle}`}
                   />
                 </div>
@@ -511,9 +540,10 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium"
+                  disabled={creating}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium disabled:opacity-50"
                 >
-                  Save Policy
+                  {creating ? 'Saving...' : 'Save Policy'}
                 </button>
               </div>
             </form>

@@ -63,9 +63,9 @@ export async function planAndExecuteSmartRevalidation(params: {
   conflict_evaluations: MultiSourceConflictEvaluation[];
 }> {
   const mode: RefreshMode = params.mode === 'FULL' ? 'FULL' : 'DELTA';
-  const budget = Math.max(1, Math.min(50, params.refreshBudget ?? 10));
-  const maxRetries = Math.max(0, Math.min(3, params.maxRetries ?? 1));
-  const timeoutMs = Math.max(200, Math.min(15000, params.timeoutMs ?? 4000));
+  const budget = Math.max(1, Math.min(50, Number.isFinite(params.refreshBudget) ? (params.refreshBudget as number) : 10));
+  const maxRetries = Math.max(0, Math.min(3, Number.isFinite(params.maxRetries) ? (params.maxRetries as number) : 1));
+  const timeoutMs = Math.max(200, Math.min(15000, Number.isFinite(params.timeoutMs) ? (params.timeoutMs as number) : 4000));
 
   // 1. Identify minimal affected facts via Freshness + Dependency Graph
   const tenantFacts = params.facts.filter((f) => !f.tenant_id || f.tenant_id === params.tenantId || f.tenant_id === 'tenant_default');
@@ -291,7 +291,8 @@ export async function planAndExecuteSmartRevalidation(params: {
     f.observed_at = nowIso;
     f.state = 'VALID';
     f.change_timestamps = [nowIso, ...(f.change_timestamps || [])].slice(0, 20);
-    f.expires_at = new Date(Date.now() + (f.ttl_seconds || 300) * 1000).toISOString();
+    const ttlSec = Number.isFinite(f.ttl_seconds) && f.ttl_seconds > 0 ? f.ttl_seconds : 300;
+    f.expires_at = new Date(Date.now() + ttlSec * 1000).toISOString();
 
     // Update FACT dependency node if present
     const factNode = params.dependencyNodes.find(

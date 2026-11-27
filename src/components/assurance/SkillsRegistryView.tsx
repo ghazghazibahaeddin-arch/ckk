@@ -1,17 +1,10 @@
 import React, { useState } from 'react';
 import {
   Sparkles,
-  ShieldCheck,
-  ShieldAlert,
   AlertTriangle,
-  CheckCircle2,
-  XCircle,
   Plus,
   RefreshCw,
   Award,
-  Key,
-  Clock,
-  Layers,
   Trash2,
 } from 'lucide-react';
 import type { SkillRecord } from '../../assurance/types';
@@ -33,7 +26,7 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
   onRefresh,
   tenantId: _tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
@@ -42,9 +35,11 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
   const [selectedSkill, setSelectedSkill] = useState<SkillRecord | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [registering, setRegistering] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [confirmRevokeSkillId, setConfirmRevokeSkillId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // New Skill Form
   const [newForm, setNewForm] = useState({
@@ -70,7 +65,11 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
 
   const handleRegisterSkill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (registering) return;
+    setRegistering(true);
+    setActionError(null);
     try {
+      const validDays = Number.isFinite(Number(newForm.valid_days)) ? Math.max(1, Number(newForm.valid_days)) : 90;
       const fetcher = apiFetch || fetch;
       const res = await fetcher('/api/v1/skills', {
         method: 'POST',
@@ -91,55 +90,66 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
             credential_details: newForm.credential_details,
             review_notes: 'Initial registration audit',
           },
-          expires_at: new Date(Date.now() + 86400000 * Number(newForm.valid_days)).toISOString(),
+          expires_at: new Date(Date.now() + 86400000 * validDays).toISOString(),
         }),
       });
-      if (res.ok) {
-        setShowNewModal(false);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to register skill (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to register skill:', err);
+      setShowNewModal(false);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to register skill');
+    } finally {
+      setRegistering(false);
     }
   };
 
   const handlePromoteReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSkill) return;
+    if (!selectedSkill || reviewing) return;
     setReviewing(true);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/skills/${selectedSkill.skill_id}/review`, {
+      const res = await fetcher(`/api/v1/skills/${encodeURIComponent(selectedSkill.skill_id)}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reviewForm),
       });
-      if (res.ok) {
-        setShowReviewModal(false);
-        setSelectedSkill(null);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to promote skill review (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to review skill:', err);
+      setShowReviewModal(false);
+      setSelectedSkill(null);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to promote skill review');
     } finally {
       setReviewing(false);
     }
   };
 
   const executeRevokeSkill = async (skillId: string) => {
+    if (!skillId || revokingId !== null) return;
     setRevokingId(skillId);
+    setActionError(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/skills/${skillId}/revoke`, {
+      const res = await fetcher(`/api/v1/skills/${encodeURIComponent(skillId)}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Revoked via security operations console' }),
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to revoke skill (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to revoke skill:', err);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to revoke skill');
     } finally {
       setRevokingId(null);
       setConfirmRevokeSkillId(null);
@@ -196,6 +206,13 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
+
       {/* Skills Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {skills.map((s) => (
@@ -205,7 +222,7 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
                 <span className="font-mono text-xs font-bold text-cyan-300">{s.skill_id}</span>
                 <h4 className="font-bold text-base text-slate-100 mt-0.5">{s.name}</h4>
                 <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                  v{s.version} • Publisher: {s.publisher.name} ({s.publisher.domain})
+                  v{s.version} • Publisher: {s.publisher?.name || 'Unknown'} ({s.publisher?.domain || 'n/a'})
                 </div>
               </div>
               <div>{getStatusBadge(s.status)}</div>
@@ -239,17 +256,17 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
             <div className={`p-2.5 rounded-xl border text-[10px] font-mono ${bgSubtle} ${borderSubtle} flex items-center justify-between`}>
               <span className="text-slate-400">Bundle SHA-256:</span>
               <span className="text-slate-200 truncate max-w-[200px]" title={s.cryptographic_hash}>
-                {s.cryptographic_hash.slice(0, 18)}...
+                {s.cryptographic_hash ? `${s.cryptographic_hash.slice(0, 18)}...` : 'n/a'}
               </span>
             </div>
 
             {/* Actions */}
             <div className="flex items-center justify-between pt-2 border-t border-slate-800">
               <span className="text-[10px] font-mono text-slate-500">
-                Expires: {new Date(s.expires_at).toLocaleDateString()}
+                Expires: {s.expires_at ? new Date(s.expires_at).toLocaleDateString() : 'No Expiry'}
               </span>
               <div className="space-x-2">
-                {s.status === 'UNVERIFIED' && (
+                {(s.status === 'UNVERIFIED' || s.status === 'REVIEW_REQUIRED') && (
                   <button
                     onClick={() => {
                       setSelectedSkill(s);
@@ -418,9 +435,10 @@ export const SkillsRegistryView: React.FC<SkillsRegistryViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
+                  disabled={registering}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                 >
-                  Register Skill
+                  {registering ? 'Registering...' : 'Register Skill'}
                 </button>
               </div>
             </form>

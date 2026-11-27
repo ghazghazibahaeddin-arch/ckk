@@ -25,16 +25,37 @@ const TIER_RANK: Record<DataSensitivityTier, number> = {
   RESTRICTED: 4,
 };
 
+function extractDestinationHost(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try {
+      return new URL(s).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    } catch {
+      return s;
+    }
+  }
+  return s.split('/')[0].split(':')[0];
+}
+
 function matchesDestinationPattern(pattern: string, destination: string): boolean {
   const p = pattern.trim().toLowerCase();
   const d = destination.trim().toLowerCase();
+  if (!p || !d) return false;
   if (p === '*') return true;
+
+  const destHost = extractDestinationHost(d);
+  const patHost = p.includes('://') ? extractDestinationHost(p) : p.split('/')[0].split(':')[0];
+
   if (p.startsWith('*.')) {
-    const suffix = p.slice(1); // '.domain.com'
-    return d.endsWith(suffix) || d === p.slice(2) || d.includes(p.slice(2));
+    const root = p.slice(2);
+    return destHost === root || destHost.endsWith(`.${root}`);
   }
-  if (p.endsWith('*')) return d.startsWith(p.slice(0, -1));
-  return d === p || d.includes(p);
+  if (p.endsWith('*')) {
+    const prefix = p.slice(0, -1);
+    return d.startsWith(prefix) || destHost.startsWith(prefix);
+  }
+  return d === p || destHost === patHost;
 }
 
 const DEFAULT_SENSITIVE_KEY_CATEGORIES: Array<{ keys: string[]; category: 'PII' | 'PHI' | 'PCI' | 'CREDENTIAL' | 'TOKEN'; tier: DataSensitivityTier; label: string }> = [

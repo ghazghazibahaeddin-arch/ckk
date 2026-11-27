@@ -5,12 +5,9 @@ import {
   Plus,
   RefreshCw,
   CheckCircle2,
-  DollarSign,
   Globe,
   Key,
   Shield,
-  Layers,
-  Clock,
 } from 'lucide-react';
 import type { AgentMandateRecord, BusinessInvariantRule } from '../../assurance/types';
 
@@ -33,13 +30,15 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
   onRefresh,
   tenantId,
   apiFetch,
-  isDark,
+  isDark: _isDark,
   bgCard,
   bgSubtle,
   textMuted,
   borderSubtle,
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [newForm, setNewForm] = useState({
     agent_id: 'agt-console',
     total_budget: 2000,
@@ -51,7 +50,13 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
 
   const handleCreateMandate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
+    setActionError(null);
     try {
+      const totalBudget = Number.isFinite(Number(newForm.total_budget)) ? Math.max(0, Number(newForm.total_budget)) : 0;
+      const singleLimit = Number.isFinite(Number(newForm.single_action_limit)) ? Math.max(0, Number(newForm.single_action_limit)) : 0;
+      const validDays = Number.isFinite(Number(newForm.valid_until_days)) ? Math.max(1, Number(newForm.valid_until_days)) : 30;
       const fetcher = apiFetch || fetch;
       const res = await fetcher('/api/v1/mandates', {
         method: 'POST',
@@ -60,9 +65,9 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
           agent_id: newForm.agent_id,
           tenant_id: tenantId,
           spending_limits: {
-            total_budget: Number(newForm.total_budget),
-            max_per_action: Number(newForm.single_action_limit),
-            single_action_limit: Number(newForm.single_action_limit),
+            total_budget: totalBudget,
+            max_per_action: singleLimit,
+            single_action_limit: singleLimit,
             currency: newForm.currency,
           },
           destination_restrictions: {
@@ -70,16 +75,20 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
           },
           time_limit: {
             valid_from: new Date().toISOString(),
-            valid_until: new Date(Date.now() + 86400000 * Number(newForm.valid_until_days)).toISOString(),
+            valid_until: new Date(Date.now() + 86400000 * validDays).toISOString(),
           },
         }),
       });
-      if (res.ok) {
-        setShowNewModal(false);
-        onRefresh();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to create mandate (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to create mandate:', err);
+      setShowNewModal(false);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to create mandate');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -117,6 +126,13 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
+
       {/* Mandates Cards */}
       <div className="space-y-4">
         <h3 className="font-bold text-sm flex items-center space-x-2">
@@ -131,7 +147,9 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
             </div>
           ) : (
             mandates.map((m) => {
-              const spentPct = Math.min(100, Math.round((m.spending_limits.current_spent / m.spending_limits.total_budget) * 100));
+              const totalBudget = Number(m.spending_limits?.total_budget ?? 0);
+              const currentSpent = Number(m.spending_limits?.current_spent ?? 0);
+              const spentPct = totalBudget > 0 ? Math.min(100, Math.max(0, Math.round((currentSpent / totalBudget) * 100))) : 0;
               return (
                 <div key={m.mandate_id} className={`rounded-2xl border p-5 space-y-4 ${bgCard}`}>
                   <div className="flex items-center justify-between">
@@ -151,7 +169,7 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                     <div className="flex items-center justify-between text-xs font-mono">
                       <span className="text-slate-400">Budget Consumed:</span>
                       <span className="font-bold text-slate-200">
-                        ${m.spending_limits.current_spent} / ${m.spending_limits.total_budget} {m.spending_limits.currency} ({spentPct}%)
+                        ${currentSpent} / ${totalBudget} {m.spending_limits?.currency || 'USD'} ({spentPct}%)
                       </span>
                     </div>
                     <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
@@ -163,7 +181,7 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
                       <span>Single-Action Ceiling:</span>
                       <span className="font-mono font-semibold text-emerald-400">
-                        ${m.spending_limits.max_per_action ?? m.spending_limits.single_action_limit ?? 0}
+                        ${m.spending_limits?.max_per_action ?? m.spending_limits?.single_action_limit ?? 0}
                       </span>
                     </div>
                   </div>
@@ -190,7 +208,7 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                       <span>HMAC-SHA256 Signed</span>
                     </div>
                     <span className="truncate max-w-[140px]" title={m.signature}>
-                      {m.signature.slice(0, 16)}...
+                      {m.signature ? `${m.signature.slice(0, 16)}...` : 'unsigned'}
                     </span>
                   </div>
                 </div>
@@ -276,8 +294,12 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                   <label className="block text-slate-400 mb-1 font-mono">Total Budget ($)</label>
                   <input
                     type="number"
+                    min={0}
                     value={newForm.total_budget}
-                    onChange={(e) => setNewForm({ ...newForm, total_budget: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setNewForm({ ...newForm, total_budget: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-xl border font-mono ${bgSubtle} ${borderSubtle}`}
                     required
                   />
@@ -286,8 +308,12 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                   <label className="block text-slate-400 mb-1 font-mono">Single-Action Ceiling ($)</label>
                   <input
                     type="number"
+                    min={0}
                     value={newForm.single_action_limit}
-                    onChange={(e) => setNewForm({ ...newForm, single_action_limit: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setNewForm({ ...newForm, single_action_limit: Number.isFinite(v) ? v : 0 });
+                    }}
                     className={`w-full px-3 py-2 rounded-xl border font-mono ${bgSubtle} ${borderSubtle}`}
                     required
                   />
@@ -309,8 +335,12 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                 <label className="block text-slate-400 mb-1 font-mono">Validity Window (Days)</label>
                 <input
                   type="number"
+                  min={1}
                   value={newForm.valid_until_days}
-                  onChange={(e) => setNewForm({ ...newForm, valid_until_days: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setNewForm({ ...newForm, valid_until_days: Number.isFinite(v) ? v : 1 });
+                  }}
                   className={`w-full px-3 py-2 rounded-xl border font-mono ${bgSubtle} ${borderSubtle}`}
                   required
                 />
@@ -326,9 +356,10 @@ export const MandatesView: React.FC<MandatesViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
+                  disabled={creating}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                 >
-                  Issue Mandate
+                  {creating ? 'Issuing...' : 'Issue Mandate'}
                 </button>
               </div>
             </form>

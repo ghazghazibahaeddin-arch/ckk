@@ -240,7 +240,22 @@ export function verifyReceiptProof(params: {
   };
 }): ReceiptProofVerification {
   const { storedReceipt, auditLedger, hmacSecret, candidateTamper } = params;
-  const storedProof = storedReceipt.proof || signReceiptProof(storedReceipt, hmacSecret);
+  const computedDigestPre = computeCanonicalReceiptDigest(storedReceipt);
+  if (!storedReceipt.proof || !storedReceipt.proof.hmac_signature || !storedReceipt.proof.payload_digest) {
+    return {
+      verified: false,
+      receipt_id: storedReceipt.receipt_id,
+      signature_valid: false,
+      chain_linked: false,
+      tampered: true,
+      tampered_fields: ['missing_proof'],
+      computed_digest: computedDigestPre,
+      stored_digest: '',
+      hmac_signature: '',
+      verified_at: new Date().toISOString(),
+    };
+  }
+  const storedProof = storedReceipt.proof;
 
   const inspectedReceipt = {
     ...storedReceipt,
@@ -415,10 +430,11 @@ export function extractActionAmountUsd(item: {
   const p = item.parameters || {};
   const fromParam = Number(p.amount_usd ?? p.estimated_cost_usd ?? p.amount ?? p.cost ?? p.price ?? 0);
   if (!isNaN(fromParam) && fromParam > 0) return fromParam;
-  const match = (item.command || '').match(/\$?\s*(\d+(?:\.\d+)?)\s*(?:usd|dollars)?/i);
-  if (match && match[1]) {
-    const parsed = parseFloat(match[1]);
-    if (!isNaN(parsed)) return parsed;
+  const match = (item.command || '').match(/(?:\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:usd|dollars)\b)/i);
+  const numStr = match?.[1] ?? match?.[2];
+  if (numStr) {
+    const parsed = parseFloat(numStr);
+    if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
 }
@@ -517,8 +533,12 @@ export function evaluateCounterfactualSimulation(params: {
     // 2. Strict SSRF Guard override
     else if (
       overrides.enforce_ssrf_guard &&
-      ['169.254.169.254', '127.0.0.1', 'localhost', 'metadata.google.internal'].some(
-        (h) => targetLower.includes(h) || cmdLower.includes(h)
+      (
+        ['169.254.169.254', '127.0.0.1', '0.0.0.0', '::1', 'localhost', 'metadata.google.internal'].some(
+          (h) => targetLower.includes(h) || cmdLower.includes(h)
+        ) ||
+        /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|169\.254)\.\d{1,3}\.\d{1,3}\b/.test(`${targetLower} ${cmdLower}`) ||
+        /\b(?:fc00|fd[0-9a-f]{2}|fe80):/i.test(`${targetLower} ${cmdLower}`)
       )
     ) {
       simDecision = 'BLOCK';
@@ -775,7 +795,9 @@ export function evaluateCiReleaseGate(params: {
     });
   }
 
-  const cleanOrigin = baseOrigin || 'https://your-cck-instance.example.com';
+  const cleanOrigin = (baseOrigin || 'https://your-cck-instance.example.com').replace(/[\r\n"'`\\$]/g, '');
+  const safeTenantHeader = String(tenantId || '').replace(/[\r\n"'`\\$]/g, '');
+  const safeJsonPayload = JSON.stringify({ agent_id: agent.agent_id }).replace(/'/g, "'\\''");
   const githubActionsYaml = `name: CCK Agent Integrity Gate
 on:
   pull_request:
@@ -790,8 +812,8 @@ jobs:
         run: |
           STATUS=$(curl -s -X POST "${cleanOrigin}/api/v1/ci/gate-check" \\
             -H "Content-Type: application/json" \\
-            -H "x-tenant-id: ${tenantId}" \\
-            -d '{"agent_id":"${agent.agent_id}"}' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.status);")
+            -H "x-tenant-id: ${safeTenantHeader}" \\
+            -d '${safeJsonPayload}' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.status);")
           echo "CCK CI Gate Status: $STATUS"
           if [ "$STATUS" != "PASS" ]; then exit 1; fi`;
 

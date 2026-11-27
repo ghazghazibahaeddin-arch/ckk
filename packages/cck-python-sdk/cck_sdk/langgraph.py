@@ -1,6 +1,6 @@
 """LangGraph Integration Hook for CCK Action Gate."""
 
-from typing import Any, Callable, Dict
+from typing import Any, Dict
 from cck_sdk.client import CCKClient
 from cck_sdk.models import ActionSeverity, AgentAction, AgentIdentity, VerdictDecision
 

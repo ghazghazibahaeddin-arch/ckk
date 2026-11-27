@@ -1220,6 +1220,7 @@ export interface AdoptionAnalyticsRecord {
   connector_submissions: number;
   verified_connector_versions: number;
   repeated_usage_events: number;
+  tenant_opt_outs?: Record<string, boolean>;
   last_event_at?: string;
 }
 

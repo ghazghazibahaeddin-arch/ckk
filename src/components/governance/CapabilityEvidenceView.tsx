@@ -3,16 +3,9 @@ import {
   FileCheck2,
   ShieldCheck,
   RefreshCw,
-  Plus,
   Search,
   CheckCircle2,
   Play,
-  Cpu,
-  Hash,
-  Clock,
-  DollarSign,
-  Activity,
-  Layers,
 } from 'lucide-react';
 import type { CapabilityEvidenceReceiptRecord } from '../../governance/types';
 
@@ -56,42 +49,56 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
 
   const handleRunEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (evaluating || !evalForm.agent_id.trim()) return;
     setEvaluating(true);
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/agents/${evalForm.agent_id}/evaluate-capability`, {
+      const testCount = Number.isFinite(Number(evalForm.test_count)) ? Math.max(10, Number(evalForm.test_count)) : 50;
+      const res = await fetcher(`/api/v1/agents/${encodeURIComponent(evalForm.agent_id.trim())}/evaluate-capability`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           task_name: evalForm.task_name,
           model_id: evalForm.model_id,
-          test_count: Number(evalForm.test_count),
+          test_count: testCount,
           skills_used: evalForm.skills_used.split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Capability evaluation failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Capability evaluation failed (${res.status})`);
+      const receipt = data.capability_evidence_receipt;
+      const passRateText = receipt?.results?.success_rate !== undefined
+        ? `${(Number(receipt.results.success_rate) * 100).toFixed(0)}% pass rate`
+        : 'verified';
       setActionMsg({
         type: 'success',
-        text: `Evaluation complete! Minted CapabilityEvidenceReceipt ${data.capability_evidence_receipt.evidence_receipt_id} with 100% pass rate.`,
+        text: `Evaluation complete! Minted CapabilityEvidenceReceipt ${receipt?.evidence_receipt_id || ''} (${passRateText}).`,
       });
       setShowEvalModal(false);
       onRefresh();
-      setSelectedReceipt(data.capability_evidence_receipt);
+      if (receipt) setSelectedReceipt(receipt);
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Capability evaluation failed' });
     } finally {
       setEvaluating(false);
     }
   };
 
+  const q = searchQuery.toLowerCase();
   const filtered = receipts.filter(
     (r) =>
-      r.evidence_receipt_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.agent_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.task_name.toLowerCase().includes(searchQuery.toLowerCase())
+      (r.evidence_receipt_id || '').toLowerCase().includes(q) ||
+      (r.agent_id || '').toLowerCase().includes(q) ||
+      (r.task_name || '').toLowerCase().includes(q)
   );
+
+  const avgPassRate = receipts.length > 0
+    ? ((receipts.reduce((acc, r) => acc + Number(r.results?.success_rate ?? 0), 0) / receipts.length) * 100).toFixed(1)
+    : '0.0';
+  const avgP95Latency = receipts.length > 0
+    ? Math.round(receipts.reduce((acc, r) => acc + Number(r.results?.latency_p95_ms ?? 0), 0) / receipts.length)
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -148,12 +155,12 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
           <div className="text-xs text-muted-foreground uppercase font-semibold">Average Pass Rate</div>
-          <div className="text-2xl font-bold mt-1 text-zinc-100">100%</div>
+          <div className="text-2xl font-bold mt-1 text-zinc-100">{avgPassRate}%</div>
           <div className="text-xs text-muted-foreground mt-1">Sandboxed verification</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
           <div className="text-xs text-muted-foreground uppercase font-semibold">Average P95 Latency</div>
-          <div className="text-2xl font-bold mt-1 text-indigo-400">178 ms</div>
+          <div className="text-2xl font-bold mt-1 text-indigo-400">{avgP95Latency} ms</div>
           <div className="text-xs text-muted-foreground mt-1">Deterministic execution</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
@@ -202,18 +209,18 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                         <span className="text-xs text-muted-foreground">({r.task_name})</span>
                       </div>
                       <span className="flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> {(r.results.success_rate * 100).toFixed(0)}% Passed
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {(Number(r.results?.success_rate ?? 0) * 100).toFixed(0)}% Passed
                       </span>
                     </div>
 
                     <div className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
                       <span>Agent: <strong className="text-zinc-200">{r.agent_id} ({r.agent_version})</strong></span>
                       <span>Model: <strong className="text-zinc-300">{r.model_id}</strong></span>
-                      <span>Tests: <strong className="text-emerald-400">{r.results.total_tests}</strong></span>
+                      <span>Tests: <strong className="text-emerald-400">{r.results?.total_tests ?? 0}</strong></span>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {r.skills_used.map((skill) => (
+                      {(r.skills_used || []).map((skill) => (
                         <span key={skill} className="px-2 py-0.5 rounded text-[11px] font-mono bg-zinc-800 text-zinc-300">
                           {skill}
                         </span>
@@ -222,9 +229,9 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
 
                     <div className="mt-3 pt-2 border-t border-zinc-800/60 flex items-center justify-between text-xs">
                       <span className="font-mono text-[11px] text-zinc-500 truncate max-w-[280px]">
-                        Tamper Hash: {r.tamper_hash.slice(0, 20)}...
+                        Tamper Hash: {r.tamper_hash ? `${r.tamper_hash.slice(0, 20)}...` : 'n/a'}
                       </span>
-                      <span className="text-zinc-400">{new Date(r.issued_at).toLocaleString()}</span>
+                      <span className="text-zinc-400">{r.issued_at ? new Date(r.issued_at).toLocaleString() : 'n/a'}</span>
                     </div>
                   </div>
                 );
@@ -312,7 +319,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                   </div>
                   <div className="flex justify-between">
                     <span>Runtime Engine:</span>
-                    <span className="font-mono">{selectedReceipt.test_suite_environment.node_version}</span>
+                    <span className="font-mono">{selectedReceipt.test_suite_environment?.node_version || 'Isolated Sandbox'}</span>
                   </div>
                 </div>
               </div>

@@ -12,6 +12,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   collection,
   query,
@@ -27,6 +28,7 @@ export const db = config.firestoreDatabaseId
   ? getFirestore(app, config.firestoreDatabaseId)
   : getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -76,11 +78,34 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function signInWithGoogle() {
+export function formatFirebaseAuthError(err: unknown): string {
+  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Browser blocked the sign-in popup. Please allow popups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in popup was closed before completing authentication.';
+    case 'auth/unauthorized-domain':
+      return `Current domain (${typeof window !== 'undefined' ? window.location.hostname : 'unknown'}) is not registered in Firebase Authentication Authorized Domains.`;
+    case 'auth/network-request-failed':
+      return 'Could not reach Google authentication servers. Check your network connection and retry.';
+    case 'auth/internal-error':
+      return 'Could not load Google sign-in popup or script. Please allow popups and try again.';
+    default:
+      return err instanceof Error ? err.message : 'Google Sign-In was cancelled or encountered an error';
+  }
+}
+
+export async function signInWithGoogle(): Promise<FirebaseUser | null> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (err) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return null;
+    }
     console.error('Google sign-in error:', err);
     throw err;
   }
@@ -110,7 +135,7 @@ export async function syncUserProfile(user: FirebaseUser) {
         id: safeUid,
         uid: safeUid,
         email: (user.email || 'user@cck.local').slice(0, 254),
-        displayName: (user.displayName || user.email?.split('@')[0] || 'CCK Engineer').slice(0, 120),
+        display_name: (user.displayName || user.email?.split('@')[0] || 'CCK Engineer').slice(0, 120),
         role: 'developer',
         tenant_id: `tenant_${safeUid}`,
         created_at: new Date().toISOString(),
@@ -128,21 +153,26 @@ export async function saveUserProject(projectId: string, projectData: Record<str
   const user = auth.currentUser;
   if (!user) return;
   const safeId = sanitizeId(projectId);
+  const projectRef = doc(db, 'projects', safeId);
   try {
-    const existingSnap = await getDoc(doc(db, 'projects', safeId));
-    const createdAt = existingSnap.exists()
-      ? (existingSnap.data().created_at as string)
-      : (projectData.created_at as string) || new Date().toISOString();
-
-    await setDoc(doc(db, 'projects', safeId), {
-      project_id: safeId,
-      owner_uid: user.uid,
-      tenant_id: String(projectData.tenant_id || `tenant_${user.uid}`).slice(0, 140),
-      name: String(projectData.name || 'CCK Project').slice(0, 100),
-      description: String(projectData.description || '').slice(0, 500),
-      rate_limit_per_minute: Number(projectData.rate_limit_per_minute || 1000),
-      created_at: createdAt,
-    });
+    const existingSnap = await getDoc(projectRef);
+    if (existingSnap.exists()) {
+      await updateDoc(projectRef, {
+        name: String(projectData.name || 'CCK Project').slice(0, 100),
+        description: String(projectData.description || '').slice(0, 500),
+        updated_at: new Date().toISOString(),
+      });
+    } else {
+      await setDoc(projectRef, {
+        project_id: safeId,
+        owner_uid: user.uid,
+        tenant_id: String(projectData.tenant_id || `tenant_${user.uid}`).slice(0, 140),
+        name: String(projectData.name || 'CCK Project').slice(0, 100),
+        description: String(projectData.description || '').slice(0, 500),
+        rate_limit_per_minute: Number(projectData.rate_limit_per_minute || 1000),
+        created_at: (projectData.created_at as string) || new Date().toISOString(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `projects/${safeId}`);
   }
@@ -163,29 +193,36 @@ export async function saveUserAgent(agentId: string, agentData: Record<string, u
   const user = auth.currentUser;
   if (!user) return;
   const safeId = sanitizeId(agentId);
+  const agentRef = doc(db, 'agents', safeId);
   try {
-    const existingSnap = await getDoc(doc(db, 'agents', safeId));
-    const createdAt = existingSnap.exists()
-      ? (existingSnap.data().created_at as string)
-      : (agentData.created_at as string) || new Date().toISOString();
-
-    await setDoc(doc(db, 'agents', safeId), {
-      agent_id: safeId,
-      owner_uid: user.uid,
-      project_id: sanitizeId(String(agentData.project_id || 'proj-default')),
-      tenant_id: String(agentData.tenant_id || `tenant_${user.uid}`).slice(0, 140),
-      name: String(agentData.name || 'Agent').slice(0, 120),
-      framework: String(agentData.framework || 'langgraph').slice(0, 64),
-      target_capability: String(agentData.target_capability || 'orders.refund').slice(0, 120),
-      target_resource: String(agentData.target_resource || '*').slice(0, 256),
-      guardrail_mode: String(agentData.guardrail_mode || 'ENFORCE_AND_BLOCK').slice(0, 64),
-      freshness_ttl_seconds: Number(agentData.freshness_ttl_seconds || 300),
-      status: String(agentData.status || 'DISCONNECTED'),
-      total_evaluations: Number(agentData.total_evaluations || 0),
-      blocked_evaluations: Number(agentData.blocked_evaluations || 0),
-      last_seen_at: String(agentData.last_seen_at || ''),
-      created_at: createdAt,
-    });
+    const existingSnap = await getDoc(agentRef);
+    if (existingSnap.exists()) {
+      await updateDoc(agentRef, {
+        name: String(agentData.name || 'Agent').slice(0, 120),
+        target_capability: String(agentData.target_capability || 'orders.refund').slice(0, 120),
+        status: String(agentData.status || 'DISCONNECTED'),
+        last_seen_at: String(agentData.last_seen_at || ''),
+        updated_at: new Date().toISOString(),
+      });
+    } else {
+      await setDoc(agentRef, {
+        agent_id: safeId,
+        owner_uid: user.uid,
+        project_id: sanitizeId(String(agentData.project_id || 'proj-default')),
+        tenant_id: String(agentData.tenant_id || `tenant_${user.uid}`).slice(0, 140),
+        name: String(agentData.name || 'Agent').slice(0, 120),
+        framework: String(agentData.framework || 'langgraph').slice(0, 64),
+        target_capability: String(agentData.target_capability || 'orders.refund').slice(0, 120),
+        target_resource: String(agentData.target_resource || '*').slice(0, 256),
+        guardrail_mode: String(agentData.guardrail_mode || 'ENFORCE_AND_BLOCK').slice(0, 64),
+        freshness_ttl_seconds: Number(agentData.freshness_ttl_seconds || 300),
+        status: String(agentData.status || 'DISCONNECTED'),
+        total_evaluations: Number(agentData.total_evaluations || 0),
+        blocked_evaluations: Number(agentData.blocked_evaluations || 0),
+        last_seen_at: String(agentData.last_seen_at || ''),
+        created_at: (agentData.created_at as string) || new Date().toISOString(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `agents/${safeId}`);
   }

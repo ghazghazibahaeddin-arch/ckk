@@ -125,7 +125,8 @@ export function createSignedTrustProfile(params: {
 }): { ok: true; profile: TrustProfileRecord } | { ok: false; error_code: string; detail: string; violations?: string[] } {
   const nowIso = new Date().toISOString();
   const testedDateOnly = nowIso.slice(0, 10);
-  const expiresAt = new Date(Date.now() + (params.ttlDays ?? 90) * 86400 * 1000).toISOString();
+  const safeTtlDays = typeof params.ttlDays === 'number' && Number.isFinite(params.ttlDays) ? params.ttlDays : 90;
+  const expiresAt = new Date(Date.now() + safeTtlDays * 86400 * 1000).toISOString();
 
   const defaultStatement = `Version ${params.version} passed [${params.passedChecks.length}] defined check(s) under policy ${params.policyVersion} on ${testedDateOnly} within the stated scope.`;
   const statement = (params.assessmentStatement || defaultStatement).trim();
@@ -226,7 +227,7 @@ export function computeEffectiveTrustStatus(
   );
   if (newerExists) return 'SUPERSEDED';
   const expMs = new Date(profile.expires_at).getTime();
-  if (!Number.isNaN(expMs) && nowMs > expMs) return 'EXPIRED';
+  if (!Number.isFinite(expMs) || nowMs >= expMs) return 'EXPIRED';
   return profile.status;
 }
 
@@ -377,8 +378,12 @@ export function evaluatePublisherOwnership(params: {
     publisherName: params.publisherName,
     hmacSecret: params.hmacSecret,
   });
-  const proofValid =
-    Boolean(params.ownershipProofToken) && params.ownershipProofToken === expectedProof;
+  let proofValid = false;
+  if (params.ownershipProofToken && typeof params.ownershipProofToken === 'string') {
+    const suppliedBuf = Buffer.from(params.ownershipProofToken, 'utf8');
+    const expectedBuf = Buffer.from(expectedProof, 'utf8');
+    proofValid = suppliedBuf.length === expectedBuf.length && crypto.timingSafeEqual(suppliedBuf, expectedBuf);
+  }
 
   if (existingClaim) {
     if (proofValid && !existingClaim.verified) {

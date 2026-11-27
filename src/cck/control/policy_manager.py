@@ -132,12 +132,14 @@ class RBACABACEngine:
         if "*" in allowed_perms:
             return True, f"Role '{agent_trust_tier}' has wildcard access."
 
-        # Check exact or prefix capability match (e.g. 'order.*' matches 'order.ship')
+        # Check exact, prefix wildcard ('order.*'), or suffix wildcard ('*.read')
         cap_prefix = capability.split(".")[0]
         for perm in allowed_perms:
             if perm == capability:
                 return True, f"Capability '{capability}' is explicitly permitted for tier '{agent_trust_tier}'."
-            if perm.endswith(".*") and perm.startswith(cap_prefix):
+            if perm.endswith(".*") and perm[:-2] == cap_prefix:
                 return True, f"Capability prefix '{cap_prefix}.*' permitted for tier '{agent_trust_tier}'."
+            if perm.startswith("*.") and capability.endswith(perm[1:]):
+                return True, f"Capability suffix '{perm}' permitted for tier '{agent_trust_tier}'."
 
         return False, f"Agent trust tier '{agent_trust_tier}' lacks permission for capability '{capability}'."

@@ -102,7 +102,7 @@ export function evaluatePermissionGraph(params: {
     if (g.revoked) return false;
     if (g.expires_at) {
       const expMs = new Date(g.expires_at).getTime();
-      if (!Number.isNaN(expMs) && expMs < nowMs) return false;
+      if (!Number.isFinite(expMs) || expMs < nowMs) return false;
     }
     return true;
   });
@@ -122,7 +122,8 @@ export function evaluatePermissionGraph(params: {
   // Effective scopes are constrained by delegation scope if a delegation is bound
   let effectiveScopes = [...grantedScopes];
   if (delegation) {
-    if (delegation.revoked || new Date(delegation.valid_until).getTime() < nowMs) {
+    const validUntilMs = new Date(delegation.valid_until).getTime();
+    if (delegation.revoked || !Number.isFinite(validUntilMs) || validUntilMs < nowMs) {
       effectiveScopes = [];
     } else if (delegation.scope?.allowed_tools && delegation.scope.allowed_tools.length > 0) {
       const toolPermittedByDelegation = delegation.scope.allowed_tools.some(

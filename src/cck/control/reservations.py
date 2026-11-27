@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from cck.contracts.fact import ensure_utc
 from cck.core.exceptions import ReservationConflictError, ReservationError
 from cck.core.types import ReservationStatus
 
@@ -38,8 +39,8 @@ class ReservationRecord(BaseModel):
 
     def is_expired(self, current_time: datetime | None = None) -> bool:
         """Check if lease has expired."""
-        now = current_time or datetime.now(timezone.utc)
-        return now >= self.expires_at
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
+        return now >= ensure_utc(self.expires_at)
 
 
 class ReservationManager:
@@ -62,7 +63,7 @@ class ReservationManager:
         Raises:
             ReservationConflictError: If resource is already reserved by another active holder.
         """
-        now = current_time or datetime.now(timezone.utc)
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
 
         # Check existing reservation
         existing = self._reservations.get(resource_key)
@@ -100,7 +101,7 @@ class ReservationManager:
 
         Enforces that only the authorized holder can renew.
         """
-        now = current_time or datetime.now(timezone.utc)
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
         record = self._reservations.get(resource_key)
 
         if record is None or record.status != ReservationStatus.ACTIVE:
@@ -114,7 +115,7 @@ class ReservationManager:
         if record.is_expired(now):
             raise ReservationError(f"Cannot renew expired reservation for resource '{resource_key}'.")
 
-        new_expiry = max(record.expires_at, now) + timedelta(seconds=extension_seconds)
+        new_expiry = max(ensure_utc(record.expires_at), now) + timedelta(seconds=extension_seconds)
         updated = record.model_copy(update={"expires_at": new_expiry})
         self._reservations[resource_key] = updated
         return updated

@@ -249,7 +249,8 @@ def run_mcp_server() -> None:
         await control_plane.initialize()
         interceptor = MCPProxyInterceptor(control_plane)
 
-        console.print("[dim]CCK MCP Stdio Server running. Waiting for JSON-RPC messages on stdin...[/dim]", file=sys.stderr)
+        err_console = Console(stderr=True)
+        err_console.print("[dim]CCK MCP Stdio Server running. Waiting for JSON-RPC messages on stdin...[/dim]")
         while True:
             line = sys.stdin.readline()
             if not line:

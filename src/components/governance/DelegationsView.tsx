@@ -9,11 +9,7 @@ import {
   Search,
   CheckCircle2,
   XCircle,
-  Clock,
-  Layers,
   ArrowRight,
-  UserCheck,
-  KeyRound,
   Trash2,
 } from 'lucide-react';
 import type { DelegationRecord, DelegationChainVerificationResult } from '../../governance/types';
@@ -47,6 +43,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
   const [parentForSub, setParentForSub] = useState<DelegationRecord | null>(null);
   const [chainResult, setChainResult] = useState<DelegationChainVerificationResult | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
@@ -75,6 +72,8 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
 
   const handleCreateRoot = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
@@ -88,31 +87,34 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
           allowed_actions: rootForm.allowed_actions.split(',').map((s) => s.trim()).filter(Boolean),
           allowed_resources: rootForm.allowed_resources.split(',').map((s) => s.trim()).filter(Boolean),
           allowed_tools: rootForm.allowed_tools.split(',').map((s) => s.trim()).filter(Boolean),
-          max_depth: Number(rootForm.max_depth),
+          max_depth: Number.isFinite(Number(rootForm.max_depth)) ? Number(rootForm.max_depth) : 3,
           spending_limit: {
-            max_per_action: Number(rootForm.max_per_action),
-            total_budget: Number(rootForm.total_budget),
+            max_per_action: Number.isFinite(Number(rootForm.max_per_action)) ? Number(rootForm.max_per_action) : 0,
+            total_budget: Number.isFinite(Number(rootForm.total_budget)) ? Number(rootForm.total_budget) : 0,
             currency: 'USD',
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create root delegation');
-      setActionMsg({ type: 'success', text: `Root delegation ${data.delegation.delegation_id} created with verified signature.` });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to create root delegation (${res.status})`);
+      setActionMsg({ type: 'success', text: `Root delegation ${data.delegation?.delegation_id || ''} created with verified signature.` });
       setShowCreateModal(false);
       onRefresh();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to create root delegation' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleCreateSub = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!parentForSub) return;
+    if (!parentForSub || submitting) return;
+    setSubmitting(true);
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/delegations/${parentForSub.delegation_id}/delegate`, {
+      const res = await fetcher(`/api/v1/delegations/${encodeURIComponent(parentForSub.delegation_id)}/delegate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -122,68 +124,84 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
           allowed_resources: subForm.allowed_resources.split(',').map((s) => s.trim()).filter(Boolean),
           allowed_tools: subForm.allowed_tools.split(',').map((s) => s.trim()).filter(Boolean),
           spending_limit: {
-            max_per_action: Number(subForm.max_per_action),
-            total_budget: Number(subForm.total_budget),
+            max_per_action: Number.isFinite(Number(subForm.max_per_action)) ? Number(subForm.max_per_action) : 0,
+            total_budget: Number.isFinite(Number(subForm.total_budget)) ? Number(subForm.total_budget) : 0,
             currency: 'USD',
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sub-delegation expansion rejected');
-      setActionMsg({ type: 'success', text: `Sub-delegation ${data.delegation.delegation_id} granted at depth ${data.delegation.scope.current_depth}.` });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Sub-delegation expansion rejected (${res.status})`);
+      setActionMsg({
+        type: 'success',
+        text: `Sub-delegation ${data.delegation?.delegation_id || ''} granted at depth ${data.delegation?.scope?.current_depth ?? '?'}.`,
+      });
       setShowSubModal(false);
       onRefresh();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Sub-delegation failed' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const executeCascadeRevoke = async (delegationId: string) => {
+    if (!delegationId || submitting) return;
+    setSubmitting(true);
     setActionMsg(null);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/delegations/${delegationId}/revoke`, {
+      const res = await fetcher(`/api/v1/delegations/${encodeURIComponent(delegationId)}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Manual supervisor cascading revocation via governance console' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to revoke delegation');
-      setActionMsg({ type: 'success', text: `Cascading revocation complete: ${data.revoked_count} delegations invalidated.` });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to revoke delegation (${res.status})`);
+      setActionMsg({ type: 'success', text: `Cascading revocation complete: ${data.revoked_count ?? 1} delegations invalidated.` });
       onRefresh();
       if (selectedDel?.delegation_id === delegationId) {
         setSelectedDel(null);
+        setChainResult(null);
       }
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message });
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to revoke delegation' });
     } finally {
       setConfirmRevokeId(null);
+      setSubmitting(false);
     }
   };
 
   const handleInspectChain = async (delId: string) => {
+    if (!delId) return;
     setVerifyingChain(true);
     try {
       const fetcher = apiFetch || fetch;
-      const res = await fetcher(`/api/v1/delegations/${delId}`);
-      const data = await res.json();
-      setChainResult(data.chain_verification);
-    } catch {
+      const res = await fetcher(`/api/v1/delegations/${encodeURIComponent(delId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Chain verification failed (${res.status})`);
+      setChainResult(data.chain_verification || null);
+    } catch (err: any) {
       setChainResult(null);
+      setActionMsg({ type: 'error', text: err?.message || 'Failed to inspect delegation chain' });
     } finally {
       setVerifyingChain(false);
     }
   };
 
+  const q = searchQuery.toLowerCase();
   const filtered = delegations.filter(
     (d) =>
-      d.delegation_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      d.delegator_agent_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      d.delegatee_agent_id.toLowerCase().includes(searchQuery.toLowerCase())
+      (d.delegation_id || '').toLowerCase().includes(q) ||
+      (d.delegator_agent_id || '').toLowerCase().includes(q) ||
+      (d.delegatee_agent_id || '').toLowerCase().includes(q)
   );
 
   const activeCount = delegations.filter((d) => !d.revoked).length;
   const revokedCount = delegations.filter((d) => d.revoked).length;
+  const maxDepthCap = delegations.length > 0
+    ? Math.max(...delegations.map((d) => Number(d.scope?.max_depth ?? 3)))
+    : 3;
 
   return (
     <div className="space-y-6">
@@ -245,7 +263,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
           <div className="text-xs text-muted-foreground uppercase font-semibold">Max Delegation Depth</div>
-          <div className="text-2xl font-bold mt-1 text-indigo-400">3 Hops</div>
+          <div className="text-2xl font-bold mt-1 text-indigo-400">{maxDepthCap} Hops</div>
           <div className="text-xs text-muted-foreground mt-1">Hard bounded ceiling</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
@@ -330,17 +348,17 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                     {/* Scope & Spending Summary */}
                     <div className="mt-3 flex flex-wrap gap-2 text-xs">
                       <span className="px-2 py-0.5 rounded bg-zinc-800/60 text-zinc-300">
-                        {del.scope.allowed_actions.join(', ')}
+                        {(del.scope?.allowed_actions || []).join(', ')}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-zinc-800/60 text-zinc-400">
-                        Ceiling: ${del.spending_limit.max_per_action} / act (${del.spending_limit.total_budget} total)
+                        Ceiling: ${del.spending_limit?.max_per_action ?? 0} / act (${del.spending_limit?.total_budget ?? 0} total)
                       </span>
                     </div>
 
                     {/* Actions Row */}
                     <div className="mt-3 pt-2 border-t border-zinc-800/50 flex items-center justify-between text-xs">
                       <span className="text-zinc-500 font-mono text-[11px] truncate max-w-[200px]" title={del.signature}>
-                        Sig: {del.signature.slice(0, 16)}...
+                        Sig: {del.signature ? `${del.signature.slice(0, 16)}...` : 'unsigned'}
                       </span>
                       <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                         {!del.revoked && del.scope.current_depth < del.scope.max_depth && (
@@ -349,11 +367,11 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                               setParentForSub(del);
                               setSubForm({
                                 delegatee_agent_id: 'agt-sub-worker',
-                                allowed_actions: del.scope.allowed_actions[0] || 'refunds.issue',
-                                allowed_resources: del.scope.allowed_resources[0] || 'order:*',
-                                allowed_tools: del.scope.allowed_tools?.[0] || 'stripe_refund',
-                                max_per_action: Math.min(100, del.spending_limit.max_per_action),
-                                total_budget: Math.min(500, del.spending_limit.total_budget),
+                                allowed_actions: del.scope?.allowed_actions?.[0] || 'refunds.issue',
+                                allowed_resources: del.scope?.allowed_resources?.[0] || 'order:*',
+                                allowed_tools: del.scope?.allowed_tools?.[0] || 'stripe_refund',
+                                max_per_action: Math.min(100, del.spending_limit?.max_per_action ?? 100),
+                                total_budget: Math.min(500, del.spending_limit?.total_budget ?? 500),
                               });
                               setShowSubModal(true);
                             }}
@@ -560,9 +578,10 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium disabled:opacity-50"
                 >
-                  Sign & Issue
+                  {submitting ? 'Signing...' : 'Sign & Issue'}
                 </button>
               </div>
             </form>
@@ -650,9 +669,10 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium disabled:opacity-50"
                 >
-                  Issue Sub-Delegation
+                  {submitting ? 'Issuing...' : 'Issue Sub-Delegation'}
                 </button>
               </div>
             </form>

@@ -15,15 +15,17 @@ export class CCKClient {
   private baseUrl: string;
   private apiKey?: string;
   private sessionToken?: string;
+  private tenantId?: string;
   private timeoutMs: number;
   private maxRetries: number;
 
   constructor(options: CCKClientOptions = {}) {
-    this.baseUrl = (options.baseUrl || process.env.CCK_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+    this.baseUrl = (options.baseUrl || process.env.CCK_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
     this.apiKey = options.apiKey || process.env.CCK_API_KEY;
     this.sessionToken = options.sessionToken || process.env.CCK_SESSION_TOKEN;
-    this.timeoutMs = options.timeoutMs ?? 10000;
-    this.maxRetries = options.maxRetries ?? 2;
+    this.tenantId = options.tenantId;
+    this.timeoutMs = Number.isFinite(options.timeoutMs) && (options.timeoutMs as number) > 0 ? (options.timeoutMs as number) : 10000;
+    this.maxRetries = Number.isFinite(options.maxRetries) && (options.maxRetries as number) >= 0 ? (options.maxRetries as number) : 2;
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -41,6 +43,9 @@ export class CCKClient {
         headers['x-api-key'] = this.apiKey;
       }
     }
+    if (this.tenantId) {
+      headers['x-tenant-id'] = this.tenantId;
+    }
 
     let lastError: Error | null = null;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -53,7 +58,6 @@ export class CCKClient {
           headers,
           signal: controller.signal,
         });
-        clearTimeout(timer);
 
         if (!res.ok) {
           const body = await res.text();
@@ -67,19 +71,26 @@ export class CCKClient {
           throw new CCKError(`CCK API Error [HTTP ${res.status}]: ${detail}`);
         }
 
-        return (await res.json()) as T;
+        if (res.status === 204) {
+          return {} as T;
+        }
+        const raw = await res.text();
+        return (raw ? JSON.parse(raw) : {}) as T;
       } catch (err: unknown) {
-        clearTimeout(timer);
+        if (err instanceof CCKError) {
+          throw err;
+        }
         const error = err instanceof Error ? err : new Error(String(err));
         lastError = error;
 
-        // If client error (4xx) or max retries exhausted, don't retry
-        if (error.name === 'CCKError' || attempt === this.maxRetries) {
+        if (attempt === this.maxRetries) {
           break;
         }
 
         // Brief exponential backoff
         await new Promise((r) => setTimeout(r, Math.min(1000, 100 * Math.pow(2, attempt))));
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -290,6 +301,30 @@ export class CCKClient {
    */
   async getReceipt(receiptId: string, shareToken?: string): Promise<DecisionReceipt> {
     const qs = shareToken ? `?share=true&share_token=${encodeURIComponent(shareToken)}` : '';
-    return this.request<DecisionReceipt>(`/api/v1/receipts/${encodeURIComponent(receiptId)}${qs}`);
+    const raw = await this.request<Record<string, any>>(`/api/v1/receipts/${encodeURIComponent(receiptId)}${qs}`);
+    const action = (raw.action || {}) as Record<string, any>;
+    const verdict = (raw.verdict || {}) as Record<string, any>;
+    const matched = Array.isArray(raw.matched_policies) ? raw.matched_policies : [];
+    const auditRef = (raw.audit_ref || {}) as Record<string, any>;
+    const proof = (raw.proof || {}) as Record<string, any>;
+
+    return {
+      ...raw,
+      receipt_id: String(raw.receipt_id || ''),
+      action_id: String(raw.action_id || ''),
+      decision: (raw.decision || raw.status || verdict.decision || 'BLOCK') as DecisionReceipt['decision'],
+      agent_id: String(raw.agent_id || ''),
+      tenant_id: String(raw.tenant_id || ''),
+      project_id: String(raw.project_id || ''),
+      capability: String(raw.capability || action.capability || ''),
+      target_resource: String(raw.target_resource || action.target || ''),
+      risk_score: Number(raw.risk_score ?? verdict.risk_score ?? 0),
+      timestamp: String(raw.timestamp || ''),
+      rule_name: String(raw.rule_name || matched[0]?.name || matched[0]?.rule_id || ''),
+      receipt_hash: String(raw.receipt_hash || proof.payload_digest || auditRef.action_hash || ''),
+      verified_chain_status: Boolean(
+        raw.verified_chain_status ?? (Boolean(auditRef.action_hash) && Boolean(proof.hmac_signature || auditRef.audit_id))
+      ),
+    };
   }
 }

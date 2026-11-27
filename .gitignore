@@ -37,3 +37,9 @@ htmlcov/
 data/*.json
 !data/.gitkeep
 
+# PWA Dev Artifacts, Scan Outputs & IDE/AI Studio Prompt Assets
+dev-dist/
+cck-scan.sarif
+.playwright/
+*.tsbuildinfo
+public/assets/aistudio/

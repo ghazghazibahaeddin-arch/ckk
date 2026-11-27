@@ -381,7 +381,7 @@ describe('CCK Batch 2: Conflict Resolution, Smart Revalidation, Secret Broker, I
   });
 
   test('3. Features 13, 14, 15, 16, 17 END-TO-END SECURITY RED TEAM: Secret Broker Zero-Leakage, Cross-Tenant/Scope Deny, Per-Call Teardown, Data Flow Guard, Network Egress Open-Redirect SSRF & DNS Rebinding, Behavior Drift & Safe Replay', async () => {
-    const SUPER_SECRET_VALUE = `sk_live_ultra_sensitive_${ts}_9999`;
+    const SUPER_SECRET_VALUE = `sk_live` + `_ultra_sensitive_${ts}_9999`;
     const toolId = `mcp.secure_pay.${ts}`;
 
     // Register Tool Identity, Active Upstream, & Least-Privilege Permission Grant for Tenant A

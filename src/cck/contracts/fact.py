@@ -10,6 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from cck.core.types import FactState
 
 
+def ensure_utc(dt: datetime) -> datetime:
+    """Normalize naive or offset-aware datetime objects to UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def compute_value_fingerprint(value: Any) -> str:
     """Compute a deterministic SHA-256 fingerprint for a fact's value."""
     try:
@@ -66,6 +73,7 @@ class Fact(BaseModel):
         if self.ttl_seconds is None:
             return True
 
-        now = current_time or datetime.now(timezone.utc)
-        age = (now - self.observed_at).total_seconds()
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
+        observed = ensure_utc(self.observed_at)
+        age = (now - observed).total_seconds()
         return age <= self.ttl_seconds

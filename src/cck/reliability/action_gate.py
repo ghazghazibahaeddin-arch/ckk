@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from cck.contracts.action import AgentAction
 from cck.contracts.dependency import ActionDependencySpec
+from cck.contracts.fact import ensure_utc
 from cck.contracts.verdict import ExecutionVerdict, PolicyMatch
 from cck.core.exceptions import EvidenceNotFoundError, EvidenceTamperedError
 from cck.core.types import FactState, RiskLevel, VerdictDecision
@@ -78,7 +79,7 @@ class ActionGate:
         Zero-Bypass Policy:
         Actions failing any verification step are blocked or held for revalidation.
         """
-        now = current_time or datetime.now(timezone.utc)
+        now = ensure_utc(current_time) if current_time is not None else datetime.now(timezone.utc)
 
         # 1. First-line defense: Security policy guardrails
         policy_verdict = self.policy_engine.evaluate(action)
@@ -170,7 +171,7 @@ class ActionGate:
                 )
 
             if fact.state == FactState.STALE or not fact.is_fresh(now):
-                age = (now - fact.observed_at).total_seconds()
+                age = (now - ensure_utc(fact.observed_at)).total_seconds()
                 ttl = fact.ttl_seconds or 0.0
                 return ExecutionVerdict(
                     action_id=action.action_id,
