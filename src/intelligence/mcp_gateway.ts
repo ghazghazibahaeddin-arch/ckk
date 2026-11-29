@@ -186,6 +186,8 @@ export async function dispatchUpstreamMcpTool(params: {
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(upstream.transport === 'STREAMABLE_HTTP' ? { 'MCP-Protocol-Version': '2025-03-26' } : {}),
         'x-cck-trace-id': traceId,
         'x-cck-tenant-id': tenantId,
         'x-cck-agent-id': agentId,

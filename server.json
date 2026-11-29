@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ghazghazibahaeddin-arch/cck",
+  "title": "CCK — Causal Continuity Kernel",
+  "description": "Fail-closed Decision Integrity Infrastructure and MCP runtime enforcement gateway for AI agent actions, state freshness, policy guardrails, and cryptographic audit receipts.",
+  "version": "0.2.0",
+  "websiteUrl": "https://cck-ai-agent-action-control-reliability-platform-838742268934.europe-west2.run.app",
+  "repository": {
+    "url": "https://github.com/ghazghazibahaeddin-arch/cck",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/ghazghazibahaeddin-arch/cck/main/public/cck-icon-400.png",
+      "mimeType": "image/png",
+      "sizes": ["400x400"]
+    },
+    {
+      "src": "https://raw.githubusercontent.com/ghazghazibahaeddin-arch/cck/main/public/icon.svg",
+      "mimeType": "image/svg+xml"
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://cck-ai-agent-action-control-reliability-platform-838742268934.europe-west2.run.app/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer credential in format 'Bearer cck_live_...' (project-scoped CCK agent key) or 'Bearer <session_token>'.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

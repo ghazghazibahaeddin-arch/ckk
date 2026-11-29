@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cck": {
+      "type": "http",
+      "url": "https://cck-ai-agent-action-control-reliability-platform-838742268934.europe-west2.run.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CCK_API_KEY}"
+      }
+    }
+  }
+}

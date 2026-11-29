@@ -94,12 +94,18 @@ async function main() {
         'CCK CLI — Decision Integrity Infrastructure',
         '',
         'Usage:',
+        '  cck mcp                 Start the fail-closed MCP stdio bridge (uses CCK_BASE_URL & CCK_API_KEY)',
         '  cck scan [targetDir] [--format summary|json|sarif|html] [--out path] [--fail-on CRITICAL|HIGH|MEDIUM|LOW] [--upload --base-url URL]',
         '  cck pr-guard --base-tools base.json --head-tools head.json [--repo owner/repo] [--fail-on CRITICAL|HIGH]',
         '  cck connector-test <manifest.json> [--out report.json]',
       ].join('\n')
     );
     process.exit(0);
+  }
+
+  if (command === 'mcp') {
+    await import('../mcp/stdio_server.ts');
+    return;
   }
 
   if (command === 'scan') {

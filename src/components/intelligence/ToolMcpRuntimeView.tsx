@@ -64,7 +64,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
   const [invocations, setInvocations] = useState<McpGatewayInvocationRecord[]>([]);
   const [upToolName, setUpToolName] = useState('stripe_refund_exec');
   const [upCapability, setUpCapability] = useState('payments.refund');
-  const [upTransport, setUpTransport] = useState<'LOCAL_HANDLER' | 'HTTP_JSONRPC'>('LOCAL_HANDLER');
+  const [upTransport, setUpTransport] = useState<'LOCAL_HANDLER' | 'STREAMABLE_HTTP' | 'HTTP_JSONRPC'>('LOCAL_HANDLER');
   const [upEndpoint, setUpEndpoint] = useState('');
 
   const [invokeAgentId, setInvokeAgentId] = useState(agents[0]?.agent_id || 'agt-console');
@@ -250,7 +250,7 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
           tool_name: upToolName,
           capability: upCapability,
           transport: upTransport,
-          endpoint_url: upTransport === 'HTTP_JSONRPC' ? upEndpoint : undefined,
+          endpoint_url: upTransport === 'HTTP_JSONRPC' || upTransport === 'STREAMABLE_HTTP' ? upEndpoint : undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -397,22 +397,50 @@ export const ToolMcpRuntimeView: React.FC<Props> = ({
                     className={`w-full px-3 py-2 rounded-lg border font-mono ${inputCls}`}
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <select
-                    value={upTransport}
-                    onChange={(e) => setUpTransport(e.target.value as any)}
-                    className={`w-full px-3 py-2 rounded-lg border ${inputCls}`}
-                  >
-                    <option value="LOCAL_HANDLER">LOCAL_HANDLER</option>
-                    <option value="HTTP_JSONRPC">HTTP_JSONRPC</option>
-                  </select>
-                  {upTransport === 'HTTP_JSONRPC' && (
-                    <input
-                      value={upEndpoint}
-                      onChange={(e) => setUpEndpoint(e.target.value)}
-                      placeholder="https://mcp-downstream.example.com/rpc"
-                      className={`w-full px-3 py-2 rounded-lg border font-mono ${inputCls}`}
-                    />
+                <div className="space-y-3">
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${mutedCls}`}>Transport</label>
+                    <select
+                      value={upTransport}
+                      onChange={(e) => setUpTransport(e.target.value as any)}
+                      className={`w-full px-3 py-2 rounded-lg border ${inputCls}`}
+                    >
+                      <option value="LOCAL_HANDLER">LOCAL_HANDLER</option>
+                      <option value="STREAMABLE_HTTP">STREAMABLE_HTTP (Streamable HTTP — SSE not supported)</option>
+                      <option value="HTTP_JSONRPC">HTTP_JSONRPC</option>
+                    </select>
+                  </div>
+                  {(upTransport === 'STREAMABLE_HTTP' || upTransport === 'HTTP_JSONRPC') && (
+                    <div>
+                      <label className={`block text-[11px] font-medium mb-1 ${mutedCls}`}>
+                        {upTransport === 'STREAMABLE_HTTP' ? (
+                          <>
+                            Streamable HTTP Endpoint URL <span className="text-rose-400">*</span>
+                          </>
+                        ) : (
+                          <>
+                            HTTP JSON-RPC Endpoint URL <span className="text-rose-400">*</span>
+                          </>
+                        )}
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={upEndpoint}
+                        onChange={(e) => setUpEndpoint(e.target.value)}
+                        placeholder={
+                          upTransport === 'STREAMABLE_HTTP'
+                            ? 'https://mcp.higress.ai/mcp-github/xxxxx'
+                            : 'https://mcp-downstream.example.com/rpc'
+                        }
+                        className={`w-full px-3 py-2 rounded-lg border font-mono ${inputCls}`}
+                      />
+                      {upTransport === 'STREAMABLE_HTTP' && (
+                        <p className={`text-[11px] mt-1 ${mutedCls}`}>
+                          Enter MCP Server Streamable HTTP URL (SSE not supported)
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
                 <button

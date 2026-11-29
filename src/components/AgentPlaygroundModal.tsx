@@ -338,17 +338,16 @@ export async function guardAgentAction(capability: string, target: string, param
     "tenant_id": "${currentUser.tenantId}"
   }'`;
 
-  const mcpSnippet = `// MCP JSON-RPC 2.0 Integration for ${agent.name}
-// Endpoint: POST ${liveOrigin}/api/v1/mcp
+  const mcpSnippet = `// MCP Streamable HTTP (2025-03-26) Integration for ${agent.name}
+// Canonical Endpoint: ${liveOrigin}/mcp (alias: ${liveOrigin}/api/v1/mcp)
 {
   "mcpServers": {
     "cck-action-gate": {
-      "url": "${liveOrigin}/api/v1/mcp",
+      "type": "http",
+      "url": "${liveOrigin}/mcp",
       "headers": {
-        "Authorization": "Bearer ${displayedApiKey}",
-        "x-tenant-id": "${currentUser.tenantId}"
-      },
-      "agent_id": "${agent.agent_id}"
+        "Authorization": "Bearer ${displayedApiKey}"
+      }
     }
   }
 }`;

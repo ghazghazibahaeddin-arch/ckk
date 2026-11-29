@@ -377,7 +377,7 @@ export interface McpUpstreamToolRecord {
   tool_id: string;
   tool_name: string;
   capability: string;
-  transport: 'HTTP_JSONRPC' | 'LOCAL_HANDLER';
+  transport: 'STREAMABLE_HTTP' | 'HTTP_JSONRPC' | 'LOCAL_HANDLER';
   endpoint_url?: string;
   handler_key?: string;
   timeout_ms: number;

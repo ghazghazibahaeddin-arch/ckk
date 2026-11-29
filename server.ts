@@ -14,7 +14,6 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
-import { createServer as createViteServer } from 'vite';
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -41,6 +40,16 @@ import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import {
+  connectWithRetry,
+  createPgPoolExecutor,
+  createPGliteExecutor,
+  isValidPostgresDsn,
+  redactPostgresUrl,
+  resolveStorageConfiguration,
+} from './src/storage/postgres_driver.ts';
+import { PostgresStorageStore } from './src/storage/postgres_store.ts';
+import type { ResolvedStorageConfig, SqlExecutor } from './src/storage/types.ts';
 import {
   PLAN_CATALOG,
   type TenantSubscriptionRecord,
@@ -262,8 +271,18 @@ import {
   recordAdoptionEvent,
 } from './src/intelligence/adoption_analytics.ts';
 
+function resolveCliPort(): number | null {
+  const idx = process.argv.indexOf('--port');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const parsed = Number(process.argv[idx + 1]);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) return parsed;
+  }
+  return null;
+}
+
 export const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = resolveCliPort() || Number(process.env.PORT) || 3000;
+let activeHttpServer: http.Server | null = null;
 const CCK_SIGNING_SECRET = process.env.CCK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
 const isLoopbackAllowed = (flag: unknown): boolean =>
   Boolean(flag) && (process.env.NODE_ENV !== 'production' || process.env.CCK_ALLOW_TEST_LOOPBACK === 'true');
@@ -399,15 +418,17 @@ app.use((req, res, next) => {
 });
 
 // -------------------------------------------------------------
-// Durable Storage File Path & Schema Definitions
+// Durable Storage Configuration & Schema Definitions
 // -------------------------------------------------------------
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = process.env.CCK_DATA_FILE ? path.resolve(process.env.CCK_DATA_FILE) : path.join(DATA_DIR, 'cck_storage.json');
 const HMAC_SECRET = process.env.CCK_HMAC_SECRET || crypto.randomBytes(32).toString('hex');
 
-if (!fs.existsSync(path.dirname(DATA_FILE))) {
-  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-}
+let activeStorageConfig: ResolvedStorageConfig | null = null;
+let pgStore: PostgresStorageStore | null = null;
+let persistenceInitialized = false;
+let storageBootstrapError: string | null = null;
+let storageBootstrapRetryTimer: NodeJS.Timeout | null = null;
 
 export interface ProjectRecord {
   project_id: string;
@@ -1840,7 +1861,19 @@ function evaluateCircuitBreakerOnVerdict(tenantId: string, agentId: string, deci
 }
 
 function persistDatabase(): void {
+  if (storageBootstrapError) {
+    // Fail-closed: refuse any fallback persistence when required PostgreSQL backend is unavailable.
+    return;
+  }
+  if (pgStore) {
+    // PostgreSQL is canonical: enqueue atomic relational commit; NEVER dual-write to ephemeral JSON
+    void pgStore.enqueuePersist(dbState);
+    return;
+  }
   try {
+    if (!fs.existsSync(path.dirname(DATA_FILE))) {
+      fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    }
     const tmpFile = `${DATA_FILE}.${process.pid}.${crypto.randomUUID().slice(0, 6)}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(dbState, null, 2), 'utf-8');
     fs.renameSync(tmpFile, DATA_FILE);
@@ -1849,8 +1882,144 @@ function persistDatabase(): void {
   }
 }
 
-// Initialize persistence on server boot
-loadDatabase();
+export async function initializePersistence(customExecutor?: SqlExecutor): Promise<void> {
+  if (storageBootstrapRetryTimer) {
+    clearTimeout(storageBootstrapRetryTimer);
+    storageBootstrapRetryTimer = null;
+  }
+  storageBootstrapError = null;
+
+  if (customExecutor) {
+    pgStore = new PostgresStorageStore(customExecutor);
+    await pgStore.hydrateState(getInitialCleanDatabase, dbState);
+    persistenceInitialized = true;
+    console.log('[CCK Persistence Engine] PostgreSQL store hydrated (custom executor).');
+    return;
+  }
+
+  const embeddedDir = (process.env.CCK_EMBEDDED_PGLITE_DIR || '').trim();
+  if (embeddedDir && process.env.NODE_ENV !== 'production') {
+    const exec = await createPGliteExecutor(embeddedDir === ':memory:' ? undefined : embeddedDir);
+    pgStore = new PostgresStorageStore(exec);
+    await pgStore.hydrateState(getInitialCleanDatabase, dbState);
+    persistenceInitialized = true;
+    console.log(`[CCK Persistence Engine] Embedded PostgreSQL (PGlite) hydrated (${embeddedDir}).`);
+    return;
+  }
+
+  let cfg: ResolvedStorageConfig;
+  try {
+    cfg = resolveStorageConfiguration(process.env);
+  } catch (err) {
+    pgStore = null;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (process.env.CCK_FAIL_FAST_ON_DB_ERROR === '1') {
+      throw err;
+    }
+    storageBootstrapError = errMsg;
+    persistenceInitialized = true;
+    console.log(
+      `[CCK Persistence Engine] Fail-closed 503 storage guard active (NO JSON fallback): ${errMsg}`
+    );
+    return;
+  }
+  activeStorageConfig = cfg;
+
+  if (cfg.mode === 'postgres') {
+    const dbUrl = (process.env.SUPABASE_DB_URL || '').trim();
+    const exec = createPgPoolExecutor(dbUrl, {
+      sslRequired: cfg.sslRequired,
+      sslRejectUnauthorized: cfg.sslRejectUnauthorized,
+      caCert: process.env.SUPABASE_DB_CA_CERT,
+    });
+    try {
+      await connectWithRetry(exec, dbUrl, 2);
+      const store = new PostgresStorageStore(exec);
+      await store.hydrateState(getInitialCleanDatabase, dbState);
+      pgStore = store;
+      storageBootstrapError = null;
+      persistenceInitialized = true;
+      console.log(
+        `[CCK Persistence Engine] Supabase PostgreSQL connected (${cfg.supabaseConnectionMode}, dsn=${redactPostgresUrl(dbUrl)}, schema_v=${await pgStore.getCurrentSchemaVersion()}).`
+      );
+      return;
+    } catch (err) {
+      await exec.close().catch(() => {});
+      pgStore = null;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (process.env.CCK_FAIL_FAST_ON_DB_ERROR === '1') {
+        throw err;
+      }
+      storageBootstrapError = errMsg;
+      persistenceInitialized = true;
+      console.log(
+        `[CCK Persistence Engine] Supabase PostgreSQL unreachable (fail-closed 503 mode active; NO JSON fallback): ${errMsg}`
+      );
+      storageBootstrapRetryTimer = setTimeout(() => {
+        void initializePersistence().catch(() => {});
+      }, 15_000);
+      if (storageBootstrapRetryTimer.unref) {
+        storageBootstrapRetryTimer.unref();
+      }
+      return;
+    }
+  }
+
+  pgStore = null;
+  if (cfg.reason) {
+    console.log(`[CCK Persistence Engine] ${cfg.reason}`);
+  }
+  if (!fs.existsSync(path.dirname(DATA_FILE))) {
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+  }
+  loadDatabase();
+  persistenceInitialized = true;
+}
+
+export async function flushPersistence(): Promise<void> {
+  if (pgStore) {
+    await pgStore.flush();
+  }
+}
+
+export async function closePersistence(): Promise<void> {
+  if (storageBootstrapRetryTimer) {
+    clearTimeout(storageBootstrapRetryTimer);
+    storageBootstrapRetryTimer = null;
+  }
+  storageBootstrapError = null;
+  if (pgStore) {
+    await pgStore.flush();
+    await pgStore.executor.close();
+    pgStore = null;
+  }
+  persistenceInitialized = false;
+}
+
+export function getPostgresStore(): PostgresStorageStore | null {
+  return pgStore;
+}
+
+const isProdCloudRunEnv =
+  Boolean(process.env.K_SERVICE) &&
+  process.env.NODE_ENV !== 'development' &&
+  process.env.NODE_ENV !== 'test';
+
+if (
+  process.env.NODE_ENV !== 'production' &&
+  !isProdCloudRunEnv &&
+  !isValidPostgresDsn(process.env.SUPABASE_DB_URL) &&
+  !process.env.CCK_EMBEDDED_PGLITE_DIR &&
+  process.env.CCK_STORAGE_MODE !== 'postgres'
+) {
+  if (!fs.existsSync(path.dirname(DATA_FILE))) {
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+  }
+  loadDatabase();
+  persistenceInitialized = true;
+} else {
+  dbState = getInitialCleanDatabase();
+}
 
 function recordAuditEntry(
   actionId: string,
@@ -2297,40 +2466,100 @@ function enforceTenantBodyMatch(req: Request, auth: AuthenticatedContext): strin
   return null;
 }
 
-// -------------------------------------------------------------
-// REST API Gateway Routes
-// -------------------------------------------------------------
+// Multi-instance PostgreSQL consistency & durable commit guarantee on API/MCP routes
+app.use(['/api', '/mcp'], asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  if (storageBootstrapError) {
+    const cleanPath = req.originalUrl.split('?')[0];
+    if (cleanPath === '/api/v1/health' || cleanPath === '/api/v1/info') {
+      return next();
+    }
+    return res.status(503).json({
+      error: 'STORAGE_UNAVAILABLE',
+      detail: storageBootstrapError,
+    });
+  }
+  if (!pgStore) {
+    return next();
+  }
+  await pgStore.syncIfRemoteChanged(dbState, getInitialCleanDatabase);
+
+  let flushed = false;
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    flushed = true;
+    pgStore!.flush().then(() => origJson(body)).catch(next);
+    return res;
+  }) as Response['json'];
+
+  const origEnd = res.end.bind(res);
+  res.end = ((...endArgs: Parameters<Response['end']>) => {
+    if (flushed || res.headersSent) {
+      return origEnd(...endArgs);
+    }
+    flushed = true;
+    pgStore!.flush().then(() => origEnd(...endArgs)).catch(() => origEnd(...endArgs));
+    return res;
+  }) as Response['end'];
+
+  next();
+}));
 
 // System Health & Telemetry
-app.get(['/health', '/api/v1/health'], (_req: Request, res: Response) => {
-  res.json({
-    status: 'healthy',
+app.get(['/health', '/api/v1/health'], asyncHandler(async (_req: Request, res: Response) => {
+  let dbHealthy = !storageBootstrapError;
+  if (pgStore) {
+    try {
+      dbHealthy = await pgStore.executor.ping();
+    } catch {
+      dbHealthy = false;
+    }
+  }
+  const persistenceLabel = pgStore
+    ? 'supabase_postgresql'
+    : storageBootstrapError
+      ? 'supabase_postgresql_unavailable'
+      : activeStorageConfig?.allowJsonRollback
+        ? 'json_rollback'
+        : 'durable_file_backed_json';
+
+  res.status(dbHealthy ? 200 : 503).json({
+    status: dbHealthy ? 'healthy' : 'degraded',
     service: 'cck-control-plane',
     version: '0.1.0',
-    persistence: 'durable_file_backed_json',
+    persistence: persistenceLabel,
+    database_connected: dbHealthy,
+    ...(storageBootstrapError ? { detail: storageBootstrapError } : {}),
     timestamp: new Date().toISOString(),
   });
-});
+}));
 
 app.get('/api/v1/info', (_req: Request, res: Response) => {
   res.json({
-    environment: 'production',
+    environment: process.env.NODE_ENV || 'development',
     version: '0.1.0',
-    storage_backend: 'Durable File-Backed JSON Store',
+    storage_backend: pgStore
+      ? 'Supabase PostgreSQL (Verified)'
+      : storageBootstrapError
+        ? 'Supabase PostgreSQL (Connection Unavailable — Fail-Closed)'
+        : activeStorageConfig?.allowJsonRollback
+          ? 'Local JSON Store (Rollback Mode)'
+          : 'Local JSON Store (Dev)',
     active_policies_count: dbState.policies.filter((p) => p.is_active && !p.tenant_id).length,
     tamper_evident_chain_enabled: true,
     connected_engine: 'CCK Native Reliability Engine',
   });
 });
 
-app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), asyncHandler(async (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   const chainCheck = verifyAuditLedgerChain();
+  const schemaVersion = pgStore ? await pgStore.getCurrentSchemaVersion() : 0;
 
   res.json({
     status: chainCheck.verified ? 'HEALTHY' : 'DEGRADED_CHAIN_INTEGRITY',
     engine_version: '0.1.0',
-    database: 'Durable File-Backed JSON Store',
+    database: pgStore ? 'Supabase PostgreSQL' : 'Local JSON Store',
+    ...(pgStore ? { schema_version: schemaVersion } : {}),
     total_policies: dbState.policies.filter((p) => !p.tenant_id || p.tenant_id === auth.tenantId).length,
     active_policies: dbState.policies.filter((p) => p.is_active && (!p.tenant_id || p.tenant_id === auth.tenantId)).length,
     total_audits: dbState.auditLedger.filter((a) => !a.is_demo && a.tenant_id === auth.tenantId).length,
@@ -2341,7 +2570,7 @@ app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), (req: Request, res
     total_facts_tracked: dbState.facts.filter((f) => f.tenant_id === auth.tenantId).length,
     timestamp: new Date().toISOString(),
   });
-});
+}));
 
 // Authentication & Real Multi-Tenant Workspace Hydration
 app.post('/api/v1/auth/register', (req: Request, res: Response) => {
@@ -2470,17 +2699,40 @@ app.post('/api/v1/auth/firebase-session', asyncHandler(async (req: Request, res:
   }
 
   const safeUid = decoded.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-  const tenantId = `tenant_${safeUid}`;
-  const label = String(decoded.name || decoded.email || safeUid).slice(0, 80);
+  const derivedUserId = `usr-${safeUid.slice(0, 16)}`;
+  const existingUser =
+    dbState.users.find((u) => u.user_id === derivedUserId && u.auth_provider === 'firebase') ||
+    (decoded.email && decoded.emailVerified
+      ? dbState.users.find((u) => u.email?.toLowerCase() === decoded.email!.toLowerCase() && u.auth_provider === 'firebase')
+      : undefined);
+
+  const tenantId = existingUser?.tenant_id || `tenant_${safeUid}`;
+  const label = String(decoded.name || decoded.email || existingUser?.display_name || safeUid).slice(0, 80);
+  const resolvedRole: 'admin' | 'supervisor' | 'operator' | 'developer' | 'viewer' = existingUser?.role || 'supervisor';
+
+  if (!existingUser) {
+    dbState.users.unshift({
+      user_id: derivedUserId,
+      username: (decoded.email || safeUid).toLowerCase(),
+      email: decoded.email || undefined,
+      display_name: label,
+      password_hash: '',
+      role: resolvedRole,
+      tenant_id: tenantId,
+      auth_provider: 'firebase',
+      created_at: new Date().toISOString(),
+    });
+  }
+
   const starter = ensureTenantStarterResources(tenantId, label);
 
   const userPayload = {
-    user_id: `usr-${safeUid.slice(0, 16)}`,
-    username: decoded.email || safeUid,
-    email: decoded.email || undefined,
+    user_id: existingUser?.user_id || derivedUserId,
+    username: existingUser?.username || decoded.email || safeUid,
+    email: decoded.email || existingUser?.email || undefined,
     display_name: label,
-    role: 'supervisor' as const, // Never trust client-supplied role
-    tenant_id: tenantId,
+    role: resolvedRole, // Never trust client-supplied role
+    tenant_id: tenantId, // Derived strictly from verified Firebase UID & server user record
     auth_provider: 'firebase' as const,
   };
   const { token } = issueSessionToken(userPayload);
@@ -6057,54 +6309,117 @@ app.get('/api/v1/connectors', requireAuth(ALL_AUTH_ROLES), (_req: Request, res: 
 // MCP Configuration
 app.get('/api/v1/mcp/config', requireAuth(ALL_AUTH_ROLES), (_req: Request, res: Response) => {
   res.json({
-    protocol_version: '2024-11-05',
+    protocol_version: '2025-03-26',
+    supported_protocol_versions: ['2025-03-26', '2024-11-05'],
     server_name: 'cck-mcp-server',
-    transport: 'stdio / http-jsonrpc',
-    launch_command: 'cck mcp',
+    transport: 'streamable-http / stdio',
+    streamable_http_endpoint: '/mcp',
+    streamable_http_json_only_post: true,
+    api_endpoint: '/api/v1/mcp',
+    launch_command: 'npx tsx src/cli/cck.ts mcp',
+    stdio_entrypoint: 'src/mcp/stdio_server.ts',
     docker_command: 'docker run -i --rm cck:latest cck mcp',
     endpoint_proxy: '/api/v1/actions/evaluate',
     exposed_tools: [
       { name: 'cck_evaluate_action', description: 'Zero-Bypass Action Gate evaluation before execution' },
+      { name: 'cck_gateway_call', description: 'Invoke a registered downstream MCP tool through CCK Runtime Enforcement Gateway' },
       { name: 'cck_record_evidence', description: 'Mint cryptographic evidence token for facts' },
       { name: 'cck_verify_heartbeat', description: 'Verify authenticated agent connection heartbeat' },
-      { name: 'cck_get_receipt', description: 'Retrieve immutable cryptographic decision receipt' },
+      { name: 'cck_get_receipt', description: 'Retrieve immutable tenant-scoped cryptographic decision receipt' },
     ],
-    security_guarantee: 'Zero-Bypass Policy Enforcement at execution adapter layer, not LLM context',
+    security_guarantee: 'Enforces fail-closed policy and causal continuity checks for actions routed through CCK Action Gate or MCP Runtime Gateway.',
   });
 });
 
-// Official Model Context Protocol (MCP) JSON-RPC 2.0 Handler
-const handleMcpJsonRpc = async (req: Request, res: Response) => {
-  const { jsonrpc, id, method, params } = req.body || {};
-  if (jsonrpc !== '2.0') {
-    return res.status(400).json({ jsonrpc: '2.0', id: id || null, error: { code: -32600, message: 'Invalid Request: jsonrpc must be 2.0' } });
+// Bounded MCP Streamable HTTP Session Registry (2025-03-26)
+interface McpSessionEntry {
+  sessionId: string;
+  tenantId: string;
+  userId: string;
+  protocolVersion: string;
+  createdAt: number;
+  lastSeenAt: number;
+}
+const mcpSessions = new Map<string, McpSessionEntry>();
+const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+function pruneExpiredMcpSessions() {
+  const now = Date.now();
+  for (const [sid, entry] of mcpSessions.entries()) {
+    if (now - entry.lastSeenAt > MCP_SESSION_TTL_MS) {
+      mcpSessions.delete(sid);
+    }
+  }
+  if (mcpSessions.size > 2000) {
+    const oldestKey = mcpSessions.keys().next().value;
+    if (oldestKey) mcpSessions.delete(oldestKey);
+  }
+}
+
+function getHeaderSessionId(req: Request): string | undefined {
+  const raw = req.headers['mcp-session-id'];
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (Array.isArray(raw) && raw[0]?.trim()) return raw[0].trim();
+  return undefined;
+}
+
+async function processSingleMcpMessage(
+  msg: Record<string, unknown>,
+  req: Request,
+  res: Response,
+  boundTenantId: string,
+  boundAgentId: string | undefined,
+  authCtx: { userId: string; role: AuthRole }
+): Promise<{ isNotification: boolean; status: number; payload?: Record<string, unknown> }> {
+  const { jsonrpc, id, method, params } = msg || {};
+  const msgParams = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+  const hasId = id !== undefined && id !== null;
+
+  if (jsonrpc !== '2.0' || typeof method !== 'string' || !method.trim()) {
+    return {
+      isNotification: false,
+      status: 400,
+      payload: { jsonrpc: '2.0', id: hasId ? id : null, error: { code: -32600, message: 'Invalid Request: jsonrpc must be 2.0 and method must be a string' } },
+    };
   }
 
-  const authRes = resolveAuthContext(req);
-  if (!authRes.ok) {
-    return res.status(authRes.status).json({
-      jsonrpc: '2.0',
-      id: id || null,
-      error: { code: -32001, message: authRes.detail },
-    });
+  // Per MCP Streamable HTTP spec: notifications (e.g. notifications/initialized) or requests without id return 202 Accepted
+  if (!hasId || method.startsWith('notifications/')) {
+    return { isNotification: true, status: 202 };
   }
-  const boundTenantId = authRes.ctx.tenantId;
-  const boundAgentId = authRes.ctx.agentId;
 
   if (method === 'initialize') {
-    return res.json({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'cck-mcp-server', version: '0.2.0' },
-      },
+    pruneExpiredMcpSessions();
+    const requestedProto = typeof msgParams.protocolVersion === 'string' ? msgParams.protocolVersion : '2025-03-26';
+    const negotiatedProto = requestedProto === '2024-11-05' ? '2024-11-05' : '2025-03-26';
+    const sessionId = crypto.randomUUID();
+    const now = Date.now();
+    mcpSessions.set(sessionId, {
+      sessionId,
+      tenantId: boundTenantId,
+      userId: authCtx.userId,
+      protocolVersion: negotiatedProto,
+      createdAt: now,
+      lastSeenAt: now,
     });
+    res.setHeader('Mcp-Session-Id', sessionId);
+    return {
+      isNotification: false,
+      status: 200,
+      payload: {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: negotiatedProto,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'cck-mcp-server', version: '0.2.0' },
+        },
+      },
+    };
   }
 
   if (method === 'ping') {
-    return res.json({ jsonrpc: '2.0', id, result: {} });
+    return { isNotification: false, status: 200, payload: { jsonrpc: '2.0', id, result: {} } };
   }
 
   if (method === 'tools/list') {
@@ -6124,140 +6439,250 @@ const handleMcpJsonRpc = async (req: Request, res: Response) => {
         },
       }));
 
-    return res.json({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        tools: [
-          {
-            name: 'cck_evaluate_action',
-            description: 'Evaluate agent tool call or mutation against CCK Action Gate before execution.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                capability: { type: 'string', description: 'Action capability, e.g. logistics.ship' },
-                target: { type: 'string', description: 'Resource identifier, e.g. order:1099' },
-                parameters: { type: 'object', description: 'Parameters passed to target tool' },
-                session_id: { type: 'string', description: 'Agent session tracking ID' },
-              },
-              required: ['capability', 'target'],
-            },
-          },
-          {
-            name: 'cck_gateway_call',
-            description: 'Invoke a downstream MCP tool physically gated by CCK Runtime Enforcement Gateway.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                tool_name: { type: 'string', description: 'Registered downstream MCP tool name' },
-                target: { type: 'string', description: 'Target resource' },
-                entity_id: { type: 'string', description: 'Entity ID for freshness/precondition binding' },
-                required_fact_field: { type: 'string', description: 'Fact field required to be fresh/valid' },
-                arguments: { type: 'object', description: 'Arguments passed to downstream tool ONLY if ALLOW' },
-              },
-              required: ['tool_name', 'target'],
-            },
-          },
-          {
-            name: 'cck_record_evidence',
-            description: 'Record verified external observation or state change to update CCK facts.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                entity_id: { type: 'string', description: 'Entity ID, e.g. order:1099' },
-                field_name: { type: 'string', description: 'Field name, e.g. status' },
-                value: { description: 'Observed value, e.g. paid, refunded, canceled' },
-              },
-              required: ['entity_id', 'field_name', 'value'],
-            },
-          },
-          {
-            name: 'cck_verify_heartbeat',
-            description: 'Verify agent connectivity and update last_seen_at heartbeat.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                agent_id: { type: 'string', description: 'Registered Agent ID' },
-              },
-              required: ['agent_id'],
-            },
-          },
-          ...tenantUpstreams,
-        ],
-      },
-    });
-  }
-
-  if (method === 'tools/call') {
-    if (!WRITE_ROLES.includes(authRes.ctx.role)) {
-      return res.status(403).json({
-        jsonrpc: '2.0',
-        id: id || null,
-        error: { code: -32003, message: 'Viewer role cannot execute MCP tools/call.' },
-      });
-    }
-    const { name: toolName, arguments: toolArgs } = params || {};
-
-    if (toolName === 'cck_evaluate_action') {
-      const { result } = evaluateActionGateCore({
-        capability: toolArgs?.capability,
-        target: toolArgs?.target,
-        command: toolArgs?.command,
-        parameters: toolArgs?.parameters,
-        session_id: toolArgs?.session_id,
-        tenant_id: boundTenantId,
-        agent: toolArgs?.agent_id || boundAgentId || { id: 'agt-mcp-client', name: 'MCP Agent' },
-      });
-      return res.json({
+    return {
+      isNotification: false,
+      status: 200,
+      payload: {
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(result) }],
-          isError: result.decision === 'BLOCK',
+          tools: [
+            {
+              name: 'cck_evaluate_action',
+              description: 'Evaluate an agent tool call or mutation against the CCK Action Gate before execution.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  capability: { type: 'string', description: 'Action capability, e.g. logistics.ship' },
+                  target: { type: 'string', description: 'Resource identifier, e.g. courier.fedex or order:1099' },
+                  entity_id: { type: 'string', description: 'Optional entity ID for precondition & freshness checks, e.g. order:1099' },
+                  command: { type: 'string', description: 'Optional command or invocation summary' },
+                  parameters: { type: 'object', description: 'Parameters passed to target tool' },
+                  session_id: { type: 'string', description: 'Agent session tracking ID' },
+                  agent_id: { type: 'string', description: 'Optional registered Agent ID' },
+                },
+                required: ['capability', 'target'],
+              },
+            },
+            {
+              name: 'cck_gateway_call',
+              description: 'Invoke a registered downstream MCP upstream tool physically gated by the CCK Runtime Enforcement Gateway.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  tool_name: { type: 'string', description: 'Registered downstream MCP tool name' },
+                  target: { type: 'string', description: 'Target resource' },
+                  entity_id: { type: 'string', description: 'Entity ID for freshness/precondition binding' },
+                  required_fact_field: { type: 'string', description: 'Fact field required to be fresh/valid' },
+                  arguments: { type: 'object', description: 'Arguments passed to downstream tool ONLY if ALLOW' },
+                },
+                required: ['tool_name', 'target'],
+              },
+            },
+            {
+              name: 'cck_record_evidence',
+              description: 'Record a verified external observation or state change to update CCK facts.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  entity_id: { type: 'string', description: 'Entity ID, e.g. order:1099' },
+                  field_name: { type: 'string', description: 'Field name, e.g. status' },
+                  value: { description: 'Observed value, e.g. paid, refunded, canceled' },
+                },
+                required: ['entity_id', 'field_name', 'value'],
+              },
+            },
+            {
+              name: 'cck_verify_heartbeat',
+              description: 'Verify agent connectivity and update last_seen_at heartbeat.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  agent_id: { type: 'string', description: 'Registered Agent ID' },
+                },
+                required: ['agent_id'],
+              },
+            },
+            {
+              name: 'cck_get_receipt',
+              description: 'Retrieve an immutable tenant-scoped CCK Decision Receipt by receipt_id.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  receipt_id: { type: 'string', description: 'CCK Decision Receipt ID (e.g. rcpt-...)' },
+                },
+                required: ['receipt_id'],
+              },
+            },
+            ...tenantUpstreams,
+          ],
         },
+      },
+    };
+  }
+
+  if (method === 'tools/call') {
+    const toolName = typeof msgParams.name === 'string' ? msgParams.name : '';
+    const toolArgs = (msgParams.arguments && typeof msgParams.arguments === 'object' ? msgParams.arguments : {}) as Record<string, unknown>;
+
+    if (toolName === 'cck_get_receipt') {
+      const receiptId = typeof toolArgs.receipt_id === 'string' ? toolArgs.receipt_id.trim() : '';
+      if (!receiptId) {
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: receipt_id is required' } },
+        };
+      }
+      const receipt = dbState.receipts.find((r) => r.receipt_id === receiptId);
+      if (!receipt) {
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: `Receipt not found: ${receiptId}` } },
+        };
+      }
+      if (receipt.tenant_id && receipt.tenant_id !== boundTenantId) {
+        return {
+          isNotification: false,
+          status: 403,
+          payload: { jsonrpc: '2.0', id, error: { code: -32003, message: 'Cross-tenant receipt access prohibited' } },
+        };
+      }
+      return {
+        isNotification: false,
+        status: 200,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(redactObject(receipt)) }],
+            isError: false,
+          },
+        },
+      };
+    }
+
+    if (!WRITE_ROLES.includes(authCtx.role)) {
+      return {
+        isNotification: false,
+        status: 403,
+        payload: { jsonrpc: '2.0', id, error: { code: -32003, message: 'Viewer role cannot execute mutating MCP tools/call.' } },
+      };
+    }
+
+    if (toolName === 'cck_evaluate_action') {
+      if (typeof toolArgs.capability !== 'string' || !toolArgs.capability.trim() || typeof toolArgs.target !== 'string' || !toolArgs.target.trim()) {
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: capability and target are required strings' } },
+        };
+      }
+      const { result } = evaluateActionGateCore({
+        capability: toolArgs.capability,
+        target: toolArgs.target,
+        entity_id: typeof toolArgs.entity_id === 'string' ? toolArgs.entity_id : undefined,
+        command: toolArgs.command,
+        parameters: toolArgs.parameters,
+        session_id: toolArgs.session_id,
+        tenant_id: boundTenantId,
+        agent: toolArgs.agent_id || boundAgentId || { id: 'agt-mcp-client', name: 'MCP Agent' },
       });
+      return {
+        isNotification: false,
+        status: 200,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(result) }],
+            isError: result.decision === 'BLOCK',
+          },
+        },
+      };
     }
 
     if (toolName === 'cck_record_evidence') {
-      const entity_id = toolArgs?.entity_id;
-      const field_name = toolArgs?.field_name;
-      const value = toolArgs?.value;
-      const { response } = ingestChangeRadarPayload({
+      const entity_id = toolArgs.entity_id;
+      const field_name = toolArgs.field_name;
+      const value = toolArgs.value;
+      if (typeof entity_id !== 'string' || !entity_id.trim() || typeof field_name !== 'string' || !field_name.trim() || value === undefined) {
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: entity_id, field_name, and value are required' } },
+        };
+      }
+      const { httpStatus: ingestStatus, response } = ingestChangeRadarPayload({
         tenantId: boundTenantId,
         body: { entity_id, field_name, value, source: 'mcp-tool-call', payload: toolArgs },
         defaultSource: 'mcp-tool-call',
       });
-      return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify(response) }],
+      return {
+        isNotification: false,
+        status: 200,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(response) }],
+            isError: ingestStatus >= 400,
+          },
         },
-      });
+      };
     }
 
     if (toolName === 'cck_verify_heartbeat') {
-      const agent = dbState.agents.find((a) => a.agent_id === toolArgs?.agent_id);
+      const agentIdArg = typeof toolArgs.agent_id === 'string' ? toolArgs.agent_id.trim() : '';
+      if (!agentIdArg) {
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: agent_id is required' } },
+        };
+      }
+      const agent = dbState.agents.find((a) => a.agent_id === agentIdArg);
       if (!agent) {
-        return res.json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Agent not found' } });
+        return {
+          isNotification: false,
+          status: 200,
+          payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Agent not found' } },
+        };
       }
       if (agent.tenant_id && agent.tenant_id !== boundTenantId) {
-        return res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32003, message: 'Cross-tenant agent heartbeat prohibited' } });
+        return {
+          isNotification: false,
+          status: 403,
+          payload: { jsonrpc: '2.0', id, error: { code: -32003, message: 'Cross-tenant agent heartbeat prohibited' } },
+        };
       }
       agent.status = 'CONNECTED';
       agent.last_seen_at = new Date().toISOString();
       persistDatabase();
-      return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify({ status: 'CONNECTED', agent_id: agent.agent_id, last_seen_at: agent.last_seen_at }) }],
+      return {
+        isNotification: false,
+        status: 200,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ status: 'CONNECTED', agent_id: agent.agent_id, last_seen_at: agent.last_seen_at }) }],
+            isError: false,
+          },
         },
-      });
+      };
     }
 
     // Route either explicit cck_gateway_call OR direct downstream tool invocation through MCP Runtime Enforcement Gateway
-    const targetToolName = toolName === 'cck_gateway_call' ? String(toolArgs?.tool_name || '') : String(toolName || '');
+    const targetToolName = toolName === 'cck_gateway_call' ? String(toolArgs.tool_name || '') : String(toolName || '');
+    if (toolName === 'cck_gateway_call' && (!targetToolName || !toolArgs.target)) {
+      return {
+        isNotification: false,
+        status: 200,
+        payload: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tool_name and target are required for cck_gateway_call' } },
+      };
+    }
     const upstreamMatch = (dbState.mcpUpstreams || []).find(
       (u) => u.tool_name === targetToolName && u.tenant_id === boundTenantId
     );
@@ -6291,39 +6716,199 @@ const handleMcpJsonRpc = async (req: Request, res: Response) => {
           recordGatewayAudit: (a) => recordAuditEntry(a.actionId, a.agentId, a.decision, a.riskScore, a.reason, a.executionStatus, false, a.tenantId),
         },
         tenantId: effectiveTenant,
-        agentId: String(toolArgs?.agent_id || boundAgentId || 'agt-mcp-client'),
-        toolId: toolArgs?.tool_id || upstreamMatch?.tool_id,
+        agentId: String(toolArgs.agent_id || boundAgentId || 'agt-mcp-client'),
+        toolId: (typeof toolArgs.tool_id === 'string' ? toolArgs.tool_id : undefined) || upstreamMatch?.tool_id,
         toolName: targetToolName,
-        capability: toolArgs?.capability || upstreamMatch?.capability,
-        target: String(toolArgs?.target || toolArgs?.entity_id || 'mcp.resource'),
-        entityId: toolArgs?.entity_id,
-        requiredFactField: toolArgs?.required_fact_field,
-        requestedScopes: Array.isArray(toolArgs?.requested_scopes) ? toolArgs.requested_scopes : undefined,
-        delegationId: toolArgs?.delegation_id,
-        parameters: (toolArgs?.arguments as Record<string, unknown>) || toolArgs || {},
-        traceId: (req.headers['x-trace-id'] as string) || toolArgs?.trace_id,
-        idempotencyKey: toolArgs?.idempotency_key,
-        allowLoopbackUpstream: isLoopbackAllowed(toolArgs?.allow_loopback_upstream || req.headers['x-cck-allow-local-upstream'] === 'true'),
+        capability: (typeof toolArgs.capability === 'string' ? toolArgs.capability : undefined) || upstreamMatch?.capability,
+        target: String(toolArgs.target || toolArgs.entity_id || 'mcp.resource'),
+        entityId: typeof toolArgs.entity_id === 'string' ? toolArgs.entity_id : undefined,
+        requiredFactField: typeof toolArgs.required_fact_field === 'string' ? toolArgs.required_fact_field : undefined,
+        requestedScopes: Array.isArray(toolArgs.requested_scopes) ? (toolArgs.requested_scopes as string[]) : undefined,
+        delegationId: typeof toolArgs.delegation_id === 'string' ? toolArgs.delegation_id : undefined,
+        parameters: (toolArgs.arguments as Record<string, unknown>) || toolArgs || {},
+        traceId: (req.headers['x-trace-id'] as string) || (typeof toolArgs.trace_id === 'string' ? toolArgs.trace_id : undefined),
+        idempotencyKey: typeof toolArgs.idempotency_key === 'string' ? toolArgs.idempotency_key : undefined,
+        allowLoopbackUpstream: isLoopbackAllowed(toolArgs.allow_loopback_upstream || req.headers['x-cck-allow-local-upstream'] === 'true'),
       });
       persistDatabase();
-      return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify(gwOut) }],
-          isError: !gwOut.allowed,
+      return {
+        isNotification: false,
+        status: 200,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(gwOut) }],
+            isError: !gwOut.allowed,
+          },
         },
-      });
+      };
     }
 
-    return res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32601, message: `Tool not found: ${toolName}` } });
+    return {
+      isNotification: false,
+      status: 404,
+      payload: { jsonrpc: '2.0', id, error: { code: -32601, message: `Tool not found: ${toolName}` } },
+    };
   }
 
-  return res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+  return {
+    isNotification: false,
+    status: 404,
+    payload: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } },
+  };
+}
+
+function validateMcpSessionBinding(req: Request, boundTenantId: string): { ok: true; session?: McpSessionEntry } | { ok: false; status: number; message: string } {
+  const sid = getHeaderSessionId(req);
+  if (!sid) return { ok: true };
+  const existing = mcpSessions.get(sid);
+  if (!existing) return { ok: true };
+  if (existing.tenantId !== boundTenantId) {
+    return { ok: false, status: 403, message: 'Cross-tenant Mcp-Session-Id rejected.' };
+  }
+  existing.lastSeenAt = Date.now();
+  return { ok: true, session: existing };
+}
+
+// Official Model Context Protocol (MCP) Streamable HTTP (2025-03-26) Handler
+const handleMcpJsonRpc = async (req: Request, res: Response) => {
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  const authRes = resolveAuthContext(req);
+  if (!authRes.ok) {
+    const firstId = Array.isArray(req.body) ? (req.body[0]?.id ?? null) : (req.body?.id ?? null);
+    res.setHeader('WWW-Authenticate', 'Bearer realm="CCK MCP Server"');
+    return res.status(authRes.status).json({
+      jsonrpc: '2.0',
+      id: firstId,
+      error: { code: -32001, message: authRes.detail },
+    });
+  }
+  const boundTenantId = authRes.ctx.tenantId;
+  const boundAgentId = authRes.ctx.agentId;
+
+  const sessionCheck = validateMcpSessionBinding(req, boundTenantId);
+  if (!sessionCheck.ok) {
+    const firstId = Array.isArray(req.body) ? (req.body[0]?.id ?? null) : (req.body?.id ?? null);
+    return res.status(sessionCheck.status).json({
+      jsonrpc: '2.0',
+      id: firstId,
+      error: { code: -32003, message: sessionCheck.message },
+    });
+  }
+
+  if (Array.isArray(req.body)) {
+    if (req.body.length === 0) {
+      return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' } });
+    }
+    const responses: Array<Record<string, unknown>> = [];
+    for (const item of req.body) {
+      const outcome = await processSingleMcpMessage(
+        (item && typeof item === 'object' ? item : {}) as Record<string, unknown>,
+        req,
+        res,
+        boundTenantId,
+        boundAgentId,
+        authRes.ctx
+      );
+      if (!outcome.isNotification && outcome.payload) {
+        responses.push(outcome.payload);
+      }
+    }
+    if (responses.length === 0) {
+      return res.status(202).end();
+    }
+    return res.status(200).json(responses);
+  }
+
+  const outcome = await processSingleMcpMessage(
+    (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+    req,
+    res,
+    boundTenantId,
+    boundAgentId,
+    authRes.ctx
+  );
+
+  if (outcome.isNotification) {
+    return res.status(202).end();
+  }
+  return res.status(outcome.status).json(outcome.payload);
+};
+
+const handleMcpStreamableGet = (req: Request, res: Response) => {
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  const authRes = resolveAuthContext(req);
+  if (!authRes.ok) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="CCK MCP Server"');
+    return res.status(authRes.status).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32001, message: authRes.detail },
+    });
+  }
+  const sessionCheck = validateMcpSessionBinding(req, authRes.ctx.tenantId);
+  if (!sessionCheck.ok) {
+    return res.status(sessionCheck.status).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32003, message: sessionCheck.message },
+    });
+  }
+  const accept = String(req.headers.accept || '');
+  if (!accept.includes('text/event-stream')) {
+    return res.status(406).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32000, message: 'Not Acceptable: Accept header must include text/event-stream for GET SSE stream' },
+    });
+  }
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(': cck-mcp-stream-ready\n\n');
+  const keepalive = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 25000);
+  req.on('close', () => {
+    clearInterval(keepalive);
+  });
+};
+
+const handleMcpStreamableDelete = (req: Request, res: Response) => {
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  const authRes = resolveAuthContext(req);
+  if (!authRes.ok) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="CCK MCP Server"');
+    return res.status(authRes.status).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32001, message: authRes.detail },
+    });
+  }
+  const sessionCheck = validateMcpSessionBinding(req, authRes.ctx.tenantId);
+  if (!sessionCheck.ok) {
+    return res.status(sessionCheck.status).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32003, message: sessionCheck.message },
+    });
+  }
+  const sid = getHeaderSessionId(req);
+  if (sid) mcpSessions.delete(sid);
+  return res.status(204).end();
 };
 
 app.post('/api/v1/mcp', asyncHandler(handleMcpJsonRpc));
 app.post('/mcp', asyncHandler(handleMcpJsonRpc));
+app.get('/api/v1/mcp', handleMcpStreamableGet);
+app.get('/mcp', handleMcpStreamableGet);
+app.delete('/api/v1/mcp', handleMcpStreamableDelete);
+app.delete('/mcp', handleMcpStreamableDelete);
 
 
 // Scenarios Suite Runner
@@ -9811,9 +10396,17 @@ app.post('/api/v1/mcp/gateway/upstreams', requireAuth(WRITE_ROLES), (req: Reques
   if (!tool_name || !capability) {
     return res.status(400).json({ error: 'tool_name and capability are required.' });
   }
-  const effectiveTransport = transport === 'HTTP_JSONRPC' ? 'HTTP_JSONRPC' : 'LOCAL_HANDLER';
-  if (effectiveTransport === 'HTTP_JSONRPC' && (!endpoint_url || !isRadarUrlSafe(String(endpoint_url), isLoopbackAllowed(allow_loopback)))) {
-    return res.status(400).json({ error: 'Valid SSRF-safe endpoint_url required for HTTP_JSONRPC upstream.' });
+  const effectiveTransport =
+    transport === 'STREAMABLE_HTTP'
+      ? 'STREAMABLE_HTTP'
+      : transport === 'HTTP_JSONRPC'
+      ? 'HTTP_JSONRPC'
+      : 'LOCAL_HANDLER';
+  if (
+    (effectiveTransport === 'HTTP_JSONRPC' || effectiveTransport === 'STREAMABLE_HTTP') &&
+    (!endpoint_url || !isRadarUrlSafe(String(endpoint_url), isLoopbackAllowed(allow_loopback)))
+  ) {
+    return res.status(400).json({ error: `Valid SSRF-safe endpoint_url required for ${effectiveTransport} upstream.` });
   }
   const parsedTimeout = Number(timeout_ms);
   const parsedMaxRetries = Number(max_retries);
@@ -11364,6 +11957,43 @@ app.post('/api/v1/billing/whop/webhook', asyncHandler(async (req: Request, res: 
   });
 }));
 
+// Public Privacy Policy & Terms of Service Pages (Required for Glama / MCP Marketplace Listings)
+app.get('/privacy', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CCK Privacy Policy — Causal Continuity Kernel</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2.5rem auto;padding:0 1.25rem;line-height:1.65;color:#0f172a;background:#f8fafc}h1,h2{color:#020617}code{background:#e2e8f0;padding:.15rem .35rem;border-radius:4px}</style>
+</head><body>
+<h1>CCK — Privacy Policy</h1>
+<p><strong>Effective Date:</strong> November 27, 2026 &middot; <strong>Product:</strong> CCK (Causal Continuity Kernel) &middot; <strong>Contact:</strong> <a href="mailto:bahaghazghazi@gmail.com">bahaghazghazi@gmail.com</a></p>
+<h2>1. Data We Process</h2>
+<p>When you authenticate with the CCK Control Plane or connect via MCP (<code>/mcp</code> or <code>/api/v1/mcp</code>), CCK processes tenant identifiers, hashed API keys (SHA-256), registered agent metadata, fact/evidence records, policy evaluation parameters, and cryptographic decision receipts strictly scoped to your tenant workspace.</p>
+<h2>2. Secret &amp; Credential Protection</h2>
+<p>API keys are stored only as cryptographic hashes and short prefixes. Sensitive values detected in receipts or scanner reports are redacted automatically before persistence or external sharing.</p>
+<h2>3. Tenant Isolation &amp; Billing</h2>
+<p>All workspace records are strictly isolated per <code>tenant_id</code>. Subscription payments and webhooks are processed securely via Whop using signed webhook verification; CCK never stores raw payment card numbers.</p>
+<h2>4. Support &amp; Deletion Requests</h2>
+<p>For account support, security reports, or data deletion inquiries, contact <a href="mailto:bahaghazghazi@gmail.com">bahaghazghazi@gmail.com</a> or open an issue at <a href="https://github.com/ghazghazibahaeddin-arch/cck">github.com/ghazghazibahaeddin-arch/cck</a>.</p>
+</body></html>`);
+});
+
+app.get('/terms', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CCK Terms of Service — Causal Continuity Kernel</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2.5rem auto;padding:0 1.25rem;line-height:1.65;color:#0f172a;background:#f8fafc}h1,h2{color:#020617}code{background:#e2e8f0;padding:.15rem .35rem;border-radius:4px}</style>
+</head><body>
+<h1>CCK — Terms of Service</h1>
+<p><strong>Effective Date:</strong> November 27, 2026 &middot; <strong>License:</strong> Apache 2.0 (Open-Source Core) &middot; <strong>Contact:</strong> <a href="mailto:bahaghazghazi@gmail.com">bahaghazghazi@gmail.com</a></p>
+<h2>1. Scope of Decision Integrity Enforcement</h2>
+<p>CCK evaluates agent actions routed through its Action Gate, SDK guards, or MCP Runtime Gateway and returns <code>ALLOW</code>, <code>BLOCK</code>, <code>REQUIRE_APPROVAL</code>, or <code>REVALIDATE</code> verdicts. CCK does not govern external tool calls that bypass its configured enforcement boundaries.</p>
+<h2>2. Acceptable Use &amp; Plans</h2>
+<p>Free tier plans enforce documented workspace quotas; Pro plans are billed through Whop. Automated abuse, unauthorized cross-tenant probing, or credential sharing is prohibited.</p>
+</body></html>`);
+});
+
 // Central API Error Middleware (fail-closed JSON error handling)
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent) return;
@@ -11379,21 +12009,32 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 // -------------------------------------------------------------
 // Vite Dev Middleware & Server Launch
 // -------------------------------------------------------------
-async function startServer() {
+export async function startServer(portOverride?: number, customExecutor?: SqlExecutor): Promise<http.Server> {
+  if (!persistenceInitialized || customExecutor) {
+    await initializePersistence(customExecutor);
+  }
+  const listenPort = portOverride ?? PORT;
   const httpServer = http.createServer(app);
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasDist = fs.existsSync(distPath);
 
-  if (hasDist && process.env.NODE_ENV === 'production') {
+  const useProdStatic =
+    hasDist &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.CCK_DISABLE_VITE === '1' ||
+      (Boolean(process.env.K_SERVICE) && process.env.NODE_ENV !== 'development'));
+
+  if (useProdStatic) {
     app.use(express.static(distPath));
     app.get('*', (req: Request, res: Response, next) => {
-      if (req.path.startsWith('/api') || req.path === '/health') {
+      if (req.path.startsWith('/api') || req.path === '/health' || req.path === '/mcp' || req.path === '/privacy' || req.path === '/terms') {
         return next();
       }
       res.sendFile(path.join(distPath, 'index.html'));
     });
-  } else {
+  } else if (process.env.CCK_DISABLE_VITE !== '1') {
     try {
+      const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: {
           middlewareMode: true,
@@ -11409,7 +12050,7 @@ async function startServer() {
       if (hasDist) {
         app.use(express.static(distPath));
         app.get('*', (req: Request, res: Response, next) => {
-          if (req.path.startsWith('/api') || req.path === '/health') {
+          if (req.path.startsWith('/api') || req.path === '/health' || req.path === '/mcp' || req.path === '/privacy' || req.path === '/terms') {
             return next();
           }
           res.sendFile(path.join(distPath, 'index.html'));
@@ -11418,12 +12059,53 @@ async function startServer() {
     }
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`[CCK SaaS Platform] Control Plane & Web Console live on port ${PORT}`);
+  await new Promise<void>((resolve, reject) => {
+    let attempts = 0;
+    const maxAttempts = listenPort === 0 ? 1 : 5;
+    const tryListen = () => {
+      attempts += 1;
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE' && attempts < maxAttempts) {
+          console.log(
+            `[CCK Server] Port ${listenPort} busy (EADDRINUSE), retrying (${attempts}/${maxAttempts})...`
+          );
+          setTimeout(tryListen, 500);
+          return;
+        }
+        reject(err);
+      };
+      httpServer.once('error', onError);
+      httpServer.listen(listenPort, '0.0.0.0', () => {
+        httpServer.removeListener('error', onError);
+        httpServer.on('error', (runtimeErr) => {
+          console.error('[CCK Server] HTTP server error:', runtimeErr);
+        });
+        activeHttpServer = httpServer;
+        console.log(`[CCK SaaS Platform] Control Plane & Web Console live on port ${listenPort}`);
+        resolve();
+      });
+    };
+    tryListen();
   });
+  return httpServer;
 }
 
 if (process.env.CCK_NO_AUTOSTART !== '1') {
+  const shutdown = (signal: string) => {
+    console.log(`[CCK Server] Received ${signal}; closing server cleanly...`);
+    const forceTimer = setTimeout(() => process.exit(0), 2500);
+    if (forceTimer.unref) forceTimer.unref();
+    Promise.resolve(
+      activeHttpServer
+        ? new Promise<void>((res) => activeHttpServer!.close(() => res()))
+        : undefined
+    )
+      .then(() => closePersistence())
+      .finally(() => process.exit(0));
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+
   startServer().catch((err) => {
     console.error('[CCK Platform Error] Failed to start server:', err);
     process.exit(1);

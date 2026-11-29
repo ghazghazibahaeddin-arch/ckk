@@ -21,13 +21,19 @@ const rl = readline.createInterface({
   terminal: false,
 });
 
-async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Promise<Record<string, unknown>> {
+let currentSessionId: string | undefined;
+
+async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Promise<Record<string, unknown> | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const isNotification =
+    reqObj.id === undefined ||
+    reqObj.id === null ||
+    (typeof reqObj.method === 'string' && reqObj.method.startsWith('notifications/'));
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    Accept: 'application/json',
+    Accept: 'application/json, text/event-stream',
   };
   const bearer = CCK_API_KEY || CCK_SESSION_TOKEN;
   if (bearer) {
@@ -36,14 +42,26 @@ async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Pr
   if (CCK_API_KEY && CCK_API_KEY.startsWith('cck_live_')) {
     headers['x-api-key'] = CCK_API_KEY;
   }
+  if (currentSessionId) {
+    headers['Mcp-Session-Id'] = currentSessionId;
+  }
 
   try {
-    const res = await fetch(`${CCK_BASE_URL}/api/v1/mcp`, {
+    const res = await fetch(`${CCK_BASE_URL}/mcp`, {
       method: 'POST',
       headers,
       body: JSON.stringify(reqObj),
       signal: controller.signal,
     });
+
+    const respSid = res.headers.get('mcp-session-id');
+    if (respSid) {
+      currentSessionId = respSid;
+    }
+
+    if (res.status === 202 || isNotification) {
+      return null;
+    }
 
     const rawText = await res.text();
     let payload: Record<string, unknown> | null = null;
@@ -61,6 +79,9 @@ async function forwardJsonRpcToControlPlane(reqObj: Record<string, unknown>): Pr
 
     throw new Error(`HTTP ${res.status} from CCK Control Plane: ${rawText.slice(0, 240) || 'Empty response'}`);
   } catch (err: unknown) {
+    if (isNotification) {
+      return null;
+    }
     // Strict Fail-Closed Guarantee: Never synthesize ALLOW when CCK Control Plane is unreachable!
     const reason =
       err instanceof Error
@@ -118,9 +139,12 @@ rl.on('line', (line) => {
 
   forwardJsonRpcToControlPlane(reqObj)
     .then((resp) => {
-      process.stdout.write(JSON.stringify(resp) + '\n');
+      if (resp !== null) {
+        process.stdout.write(JSON.stringify(resp) + '\n');
+      }
     })
     .catch((err: unknown) => {
+      if (reqObj.id === undefined || reqObj.id === null) return;
       const message = err instanceof Error ? err.message : String(err);
       process.stdout.write(
         JSON.stringify({

@@ -1,16 +1,16 @@
-# CCK — Command & Control Kit
-### Agent Reliability & Causal Continuity Platform
+# CCK — Causal Continuity Kernel
+### Decision Integrity Infrastructure for AI Agents
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-emerald)](package.json)
 [![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
-[![Architecture: Modular Monolith](https://img.shields.io/badge/Architecture-Modular%20Monolith-emerald)](docs/architecture.md)
-[![Zero-Bypass Policy](https://img.shields.io/badge/Zero--Bypass-Enforced-success)](src/cck/reliability/action_gate.py)
+[![Fail-Closed Gate](https://img.shields.io/badge/Action%20Gate-Fail--Closed-success)](server.ts)
 
 ---
 
 ## 📌 Overview: What is CCK?
 
-**CCK (Command & Control Kit)** is an **Agent Reliability and Causal Continuity Platform**. It acts as a sovereign governance and execution control layer that prevents autonomous AI agents from performing irreversible real-world mutations (database writes, HTTP requests, cloud infrastructure calls, shell commands) based on facts or evidence that have become **stale, invalid, contradictory, or unsafe**.
+**CCK (Causal Continuity Kernel)** is **Decision Integrity Infrastructure** for autonomous AI agents. It verifies that the facts, evidence, permissions, policies, contracts, and tool conditions used by an AI agent remain valid before any protected action routed through CCK executes, returning deterministic outcomes (`ALLOW`, `BLOCK`, `REQUIRE_APPROVAL`, or `REVALIDATE`) backed by tamper-evident SHA-256 receipts and audit logs.
 
 ### The Core Problem: Fact Drift & Hallucinated Mutations
 Autonomous LLM agents maintain decisions inside volatile context windows. When an agent reads an external record (e.g., *Order #1099 is paid and ready for shipment*), external reality often shifts before or during execution (e.g., *the customer initiates a chargeback or refund*). Because the LLM context remains unaware of this drift, the agent erroneously dispatches courier parcels or mutates production records.
@@ -101,50 +101,62 @@ The web console and API server will be available at:
 
 ## 🔌 Model Context Protocol (MCP) Integration
 
-CCK natively implements the **Model Context Protocol (MCP)** specification (Protocol Version: `2024-11-05`), allowing LLMs (Claude Desktop, Cursor, Custom Agents) to connect directly to CCK over `stdio`.
+CCK implements the **Model Context Protocol (MCP)** (`2025-03-26` Streamable HTTP and `2024-11-05` backwards-compatible JSON-RPC) over:
+- **Hosted Streamable HTTP Endpoint URL (JSON — SSE not required)**:
+  `https://cck-ai-agent-action-control-reliability-platform-838742268934.europe-west2.run.app/mcp`
+  *(Path `/mcp` is canonical; `/api/v1/mcp` alias is also supported. Authenticated via `Authorization: Bearer <cck_live_api_key_or_session_token>` or `x-api-key`.)*
+- **Fail-Closed Stdio Bridge**: `npx tsx src/cli/cck.ts mcp` (or `npx tsx src/mcp/stdio_server.ts`), forwarding calls to the live CCK Control Plane and returning fail-closed `BLOCK` if unreachable.
 
-### Configure in Claude Desktop / Cursor
-Add CCK to your `claude_desktop_config.json`:
+> **Enforcement Boundary:** CCK governs actions evaluated through `cck_evaluate_action`, `cck_gateway_call`, registered tenant MCP upstream tools, or the CCK SDK guards. It does not intercept unrelated external tool calls that bypass CCK's enforcement boundary.
 
+### Configure Remote Streamable HTTP (Claude Code / Cursor / VS Code / Higress / LobeHub)
 ```json
 {
   "mcpServers": {
     "cck": {
-      "command": "cck",
-      "args": ["mcp"]
+      "type": "http",
+      "url": "https://cck-ai-agent-action-control-reliability-platform-838742268934.europe-west2.run.app/mcp",
+      "headers": {
+        "Authorization": "Bearer cck_live_YOUR_AGENT_KEY"
+      }
     }
   }
 }
 ```
 
-Or via Docker:
+### Configure Local Stdio Bridge
 ```json
 {
   "mcpServers": {
     "cck": {
-      "command": "docker",
-      "args": ["run", "-i", "--rm", "cck:latest", "cck", "mcp"]
+      "command": "npx",
+      "args": ["tsx", "src/cli/cck.ts", "mcp"],
+      "env": {
+        "CCK_BASE_URL": "http://127.0.0.1:3000",
+        "CCK_API_KEY": "cck_live_YOUR_AGENT_KEY"
+      }
     }
   }
 }
 ```
 
 ### Exposed MCP Tools
-- `cck_evaluate_action`: Evaluates a planned agent action against policies, fact freshness, and preconditions before execution.
-- `cck_record_evidence`: Mints a cryptographic evidence token with payload digest.
-- `cck_query_fact`: Inspects the current state, version, and validity of a real-world entity fact.
-- `cck_execute_via_connector`: Executes a verified action through a safe connector adapter with zero bypass.
+- `cck_evaluate_action`: Evaluates a planned agent action against CCK policies, fact freshness, and dependency preconditions (`ALLOW`, `BLOCK`, `REQUIRE_APPROVAL`, `REVALIDATE`).
+- `cck_gateway_call`: Invokes a registered downstream MCP upstream tool through the CCK Runtime Enforcement Gateway (dispatches downstream ONLY on `ALLOW`).
+- `cck_record_evidence`: Records a verified external observation or state change to update tenant facts and cryptographic evidence.
+- `cck_verify_heartbeat`: Verifies authenticated agent connectivity and updates `last_seen_at`.
+- `cck_get_receipt`: Retrieves an immutable, tenant-scoped Decision Receipt (`shareable_token` redacted).
 
 ---
 
 ## 💻 Developer SDKs
 
-### Python SDK
+### Python SDK (`packages/cck-python-sdk`)
 
 ```python
-from cck.sdk import CCKClient
+from cck_sdk import CCKClient
 
-client = CCKClient(api_key="cck_live_...")
+client = CCKClient(base_url="http://localhost:3000", api_key="cck_live_...")
 
 # Pre-execution check
 verdict = client.evaluate_action(
@@ -154,19 +166,17 @@ verdict = client.evaluate_action(
 )
 
 if verdict.is_allowed:
-    # Safe to invoke external mutation
     execute_shipment()
 else:
     print(f"Action Blocked by CCK: {verdict.reason}")
-    print(f"Risk Score: {verdict.risk_score}")
 ```
 
-### TypeScript SDK
+### TypeScript SDK (`packages/cck-ts-sdk`)
 
 ```typescript
 import { CCKClient } from '@cck/sdk';
 
-const cck = new CCKClient({ apiKey: 'cck_live_...' });
+const cck = new CCKClient({ baseUrl: 'http://localhost:3000', apiKey: 'cck_live_...' });
 
 const verdict = await cck.evaluateAction({
   capability: 'logistics.ship',
@@ -191,7 +201,8 @@ $$\text{ActionHash}_n = \text{SHA256}(\text{ActionHash}_{n-1} \parallel \text{Au
 
 ### Verifying Integrity via API:
 ```bash
-curl -X GET http://localhost:3000/api/v1/audits/verify-chain
+curl -X GET http://localhost:3000/api/v1/audits/verify-chain \
+  -H "Authorization: Bearer <your_session_or_api_key>"
 ```
 **Response:**
 ```json
@@ -211,8 +222,9 @@ curl -X GET http://localhost:3000/api/v1/audits/verify-chain
 Run the automated acceptance scenarios suite:
 
 ```bash
-# Run via API
-curl -X POST http://localhost:3000/api/v1/scenarios/run
+# Run via authenticated API
+curl -X POST http://localhost:3000/api/v1/scenarios/run \
+  -H "Authorization: Bearer <your_session_token>"
 
 # Or via Python CLI (when installed)
 cck test ./scenarios

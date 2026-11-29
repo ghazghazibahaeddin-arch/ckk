@@ -144,6 +144,7 @@ interface SystemStatus {
   status: string;
   engine_version: string;
   database: string;
+  schema_version?: number;
   total_policies: number;
   active_policies: number;
   total_audits: number;
@@ -406,6 +407,7 @@ export default function App() {
 
   // Backend Health & System Status
   const [isBackendLive, setIsBackendLive] = useState<boolean>(false);
+  const [storageUnavailableDetail, setStorageUnavailableDetail] = useState<string | null>(null);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [notice, setNotice] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
 
@@ -566,6 +568,9 @@ export default function App() {
   const [mcpConfig, setMcpConfig] = useState<{
     protocol_version?: string;
     server_name?: string;
+    transport?: string;
+    streamable_http_endpoint?: string;
+    api_endpoint?: string;
     launch_command?: string;
     docker_command?: string;
     exposed_tools?: Array<{ name: string; description: string }>;
@@ -693,7 +698,12 @@ export default function App() {
         const data = await res.json();
         setSystemStatus(data);
         setIsBackendLive(true);
+        setStorageUnavailableDetail(null);
       } else {
+        const err = await res.json().catch(() => null);
+        if (res.status === 503 && err?.detail) {
+          setStorageUnavailableDetail(String(err.detail));
+        }
         setIsBackendLive(false);
       }
     } catch {
@@ -1113,6 +1123,29 @@ export default function App() {
     return () => {
       active = false;
       unsubscribe();
+    };
+  }, []);
+
+  // Backend Storage & Health Probe (detects 503 fail-closed state before sign-in)
+  useEffect(() => {
+    let active = true;
+    const probeHealth = async () => {
+      try {
+        const res = await fetch('/api/v1/health');
+        const body = await res.json().catch(() => null);
+        if (!active) return;
+        if (res.ok && body?.database_connected !== false) {
+          setStorageUnavailableDetail(null);
+        } else if (res.status === 503 && body?.detail) {
+          setStorageUnavailableDetail(String(body.detail));
+        }
+      } catch {
+        // Ignore transient offline network error
+      }
+    };
+    void probeHealth();
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -1543,10 +1576,13 @@ export default function App() {
         },
         body: JSON.stringify({ sandbox_id: savedSandboxUid }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error('Could not initialize isolated sandbox environment');
+        if (res.status === 503 && data?.detail) {
+          setStorageUnavailableDetail(String(data.detail));
+        }
+        throw new Error(data?.detail || data?.error || 'Could not initialize isolated sandbox environment');
       }
-      const data = await res.json();
       if (data.sandbox_id) {
         localStorage.setItem('cck_sandbox_uid', String(data.sandbox_id));
       }
@@ -2249,6 +2285,18 @@ export default function App() {
               </div>
             </div>
 
+            {storageUnavailableDetail && (
+              <div className="p-3.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs space-y-1">
+                <div className="font-semibold flex items-center space-x-2 text-amber-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Database Connection Required (Fail-Closed 503 Active)</span>
+                </div>
+                <p className="text-[11px] leading-relaxed font-mono break-words text-amber-100/90">
+                  {storageUnavailableDetail}
+                </p>
+              </div>
+            )}
+
             {authError && (
               <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-center space-x-2">
                 <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
@@ -2491,7 +2539,11 @@ export default function App() {
             >
               <span className={`w-2 h-2 rounded-full ${isBackendLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
               <span className="text-[11px] hidden sm:inline">
-                {isBackendLive ? 'Live Engine (JSON Store)' : 'Connecting...'}
+                {isBackendLive
+                  ? `Live Engine (${systemStatus?.database || 'PostgreSQL'})`
+                  : storageUnavailableDetail
+                  ? 'Storage Unavailable (503)'
+                  : 'Connecting...'}
               </span>
             </div>
 
@@ -2642,7 +2694,9 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between text-[11px]">
                 <span className={textMuted}>Storage:</span>
-                <span className="font-mono text-[10px] text-emerald-400 font-medium">Durable JSON Store</span>
+                <span className="font-mono text-[10px] text-emerald-400 font-medium">
+                  {systemStatus?.database || 'PostgreSQL'}
+                </span>
               </div>
             </div>
           </div>
@@ -4025,23 +4079,44 @@ export default function App() {
                     </span>
                     <div>
                       <h3 className="font-bold text-sm">Model Context Protocol Server</h3>
-                      <p className={`text-[11px] ${textMuted}`}>Protocol Version: 2024-11-05 • Transport: stdio</p>
+                      <p className={`text-[11px] ${textMuted}`}>
+                        Protocol Version: {mcpConfig?.protocol_version || '2025-03-26'} • Transport: {mcpConfig?.transport || 'streamable-http / stdio'}
+                      </p>
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    Compliant & Verified
+                    Streamable HTTP Verified
                   </span>
                 </div>
 
                 <div className="space-y-3 text-xs">
                   <div>
                     <label className="block text-[11px] font-mono text-slate-400 mb-1">
+                      Streamable HTTP Endpoint URL (Pure JSON — SSE Not Required • Higress / LobeHub / Glama / Cursor):
+                    </label>
+                    <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex items-center justify-between border border-slate-800">
+                      <code className="truncate">{`${window.location.origin}/mcp`}</code>
+                      <button
+                        type="button"
+                        aria-label="Copy Streamable HTTP MCP URL"
+                        onClick={() => copyText(`${window.location.origin}/mcp`, 'cmd-mcp-http')}
+                        className="p-1 rounded text-slate-400 hover:text-white shrink-0"
+                      >
+                        {copiedId === 'cmd-mcp-http' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-mono text-slate-400 mb-1">
                       Direct StdIO Launch Command:
                     </label>
                     <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex items-center justify-between border border-slate-800">
-                      <code>cck mcp</code>
+                      <code>npx tsx src/cli/cck.ts mcp</code>
                       <button
-                        onClick={() => copyText('cck mcp', 'cmd-mcp')}
+                        type="button"
+                        aria-label="Copy StdIO Launch Command"
+                        onClick={() => copyText('npx tsx src/cli/cck.ts mcp', 'cmd-mcp')}
                         className="p-1 rounded text-slate-400 hover:text-white"
                       >
                         {copiedId === 'cmd-mcp' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
@@ -4051,11 +4126,13 @@ export default function App() {
 
                   <div>
                     <label className="block text-[11px] font-mono text-slate-400 mb-1">
-                      Docker Container Launch Command:
+                      Python Control Plane Container Launch Command:
                     </label>
                     <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex items-center justify-between border border-slate-800">
                       <code>docker run -i --rm cck:latest cck mcp</code>
                       <button
+                        type="button"
+                        aria-label="Copy Docker Launch Command"
                         onClick={() => copyText('docker run -i --rm cck:latest cck mcp', 'cmd-docker')}
                         className="p-1 rounded text-slate-400 hover:text-white"
                       >
@@ -4070,9 +4147,10 @@ export default function App() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono">
                       {(mcpConfig?.exposed_tools || [
                         { name: 'cck_evaluate_action', description: 'Zero-Bypass Action Gate evaluation before execution' },
+                        { name: 'cck_gateway_call', description: 'Invoke a registered downstream MCP tool through CCK Runtime Enforcement Gateway' },
                         { name: 'cck_record_evidence', description: 'Mint cryptographic evidence token for facts' },
-                        { name: 'cck_query_fact', description: 'Inspect freshness and state of world facts' },
-                        { name: 'cck_execute_via_connector', description: 'Safe proxy execution via verified connector' },
+                        { name: 'cck_verify_heartbeat', description: 'Verify authenticated agent connection heartbeat' },
+                        { name: 'cck_get_receipt', description: 'Retrieve immutable tenant-scoped cryptographic decision receipt' },
                       ]).map((t) => (
                         <div key={t.name} className={`p-2 rounded-lg border ${bgSubtle} ${borderSubtle}`}>
                           <div className="text-cyan-400 font-bold text-[11px]">{t.name}</div>
@@ -5038,7 +5116,7 @@ if (verdict.decision === 'ALLOW') {
                   <span>Diagnostics & System Health</span>
                 </h2>
                 <p className={`text-xs ${textMuted}`}>
-                  Core engine telemetry, durable JSON persistence metrics, scenario verification matrix, and execution connector probes
+                  Core engine metrics, canonical persistence status, scenario verification matrix, and execution connector probes
                 </p>
               </div>
 
@@ -5055,8 +5133,12 @@ if (verdict.decision === 'ALLOW') {
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Storage Engine</div>
-                  <div className="text-xl font-bold text-cyan-400 mt-1">JSON Store</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">cck_storage.json active</div>
+                  <div className="text-xl font-bold text-cyan-400 mt-1">
+                    {systemStatus?.database || 'Supabase PostgreSQL'}
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    {systemStatus?.schema_version ? `Schema v${systemStatus.schema_version} active` : 'Persistence active'}
+                  </div>
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Zero-Bypass Policy</div>

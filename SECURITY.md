@@ -1,6 +1,6 @@
 # Security Policy
 
-CCK (**Command & Control Kit**) is an Agent Reliability & Causal Continuity Platform designed to protect external systems from unauthorized, stale, or harmful autonomous mutations. We treat security and reliability vulnerabilities with the highest priority.
+CCK (**Causal Continuity Kernel**) is Decision Integrity Infrastructure designed to protect external systems from unauthorized, stale, or harmful autonomous mutations routed through CCK's enforcement boundaries. We treat security and reliability vulnerabilities with the highest priority.
 
 ## Supported Versions
 
@@ -13,8 +13,9 @@ CCK (**Command & Control Kit**) is an Agent Reliability & Causal Continuity Plat
 
 If you discover a security vulnerability—such as an Action Gate bypass, failure in the SHA-256 cryptographic audit chain, or unhandled fail-open state—please **do not** open a public issue.
 
-Instead, please send an encrypted or private report to:
-- **Email**: `security@cck.local` or through private GitHub Vulnerability Reporting.
+Instead, please report privately via:
+- **GitHub Private Vulnerability Reporting**: `https://github.com/ghazghazibahaeddin-arch/cck/security/advisories/new`
+- **Email**: `bahaghazghazi@gmail.com`
 
 Please include:
 1. Detailed description of the vulnerability.
