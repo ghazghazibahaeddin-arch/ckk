@@ -102,8 +102,8 @@ export class CCKClient {
   /**
    * Check Control Plane health
    */
-  async health(): Promise<{ status: string; engine_version: string }> {
-    return this.request<{ status: string; engine_version: string }>('/health');
+  async health(): Promise<{ status: string; version?: string; engine_version?: string; service?: string; persistence?: string }> {
+    return this.request<{ status: string; version?: string; engine_version?: string; service?: string; persistence?: string }>('/health');
   }
 
   /**
@@ -294,6 +294,33 @@ export class CCKClient {
 
   async verifyPublicTrustProfile(profileId: string): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>(`/api/v1/public/trust/profiles/${encodeURIComponent(profileId)}`);
+  }
+
+  /**
+   * List pending human-in-the-loop approval requests
+   */
+  async listPendingApprovals(): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>('/api/v1/approvals');
+  }
+
+  /**
+   * Resolve a pending human-in-the-loop approval request
+   */
+  async resolveApproval(
+    approvalId: string,
+    params: { approved: boolean; reviewer?: string; notes?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  /**
+   * List registered grounded facts for the active tenant
+   */
+  async listFacts(): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>('/api/v1/facts');
   }
 
   /**

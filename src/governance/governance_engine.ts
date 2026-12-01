@@ -693,6 +693,7 @@ export function mintCapabilityEvidenceReceipt(params: {
   skills_used: string[];
   task_name: string;
   model_id: string;
+  mock_external_calls?: boolean;
   results: {
     total_tests: number;
     passed: number;
@@ -729,7 +730,7 @@ export function mintCapabilityEvidenceReceipt(params: {
     test_suite_environment: {
       isolated_sandbox: true,
       node_version: process.version,
-      mock_external_calls: true,
+      mock_external_calls: params.mock_external_calls ?? true,
       concurrency_limit: 1,
     },
     results: params.results,

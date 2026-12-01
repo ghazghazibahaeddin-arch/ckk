@@ -20,6 +20,7 @@ export interface AgentAction {
   session_id: string;
   capability: string;
   target: string;
+  command?: string;
   entity_id?: string;
   tool_id?: string;
   delegation_id?: string;

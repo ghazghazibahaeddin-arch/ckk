@@ -62,8 +62,15 @@ import {
   Award,
   Globe,
   CreditCard,
+  Plug,
+  RotateCw,
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import {
+  ConnectAgentHubView,
+  type McpProbeState,
+  type SdkProbeState,
+} from './components/ConnectAgentHubView';
 import {
   signInWithGoogle,
   signOutUser,
@@ -170,7 +177,11 @@ interface ApiKeyItem {
   project_id: string;
   name: string;
   key_prefix: string;
+  scopes?: string[];
   created_at: string;
+  last_used_at?: string | null;
+  rotated_from_key_id?: string | null;
+  revoked_at?: string | null;
   is_active: boolean;
   token?: string;
   note?: string;
@@ -323,6 +334,7 @@ interface DecisionReceiptItem {
 
 type NavSection =
   | 'overview'
+  | 'connect_agent'
   | 'delegations'
   | 'budgets'
   | 'mcp_governance'
@@ -564,7 +576,7 @@ export default function App() {
     }>;
   } | null>(null);
 
-  // MCP Info State
+  // MCP Info & Live Probe State
   const [mcpConfig, setMcpConfig] = useState<{
     protocol_version?: string;
     server_name?: string;
@@ -575,11 +587,13 @@ export default function App() {
     docker_command?: string;
     exposed_tools?: Array<{ name: string; description: string }>;
   } | null>(null);
+  const [mcpProbe, setMcpProbe] = useState<McpProbeState>({ status: 'Not configured' });
+  const [sdkProbe, setSdkProbe] = useState<SdkProbeState>({ status: 'Not configured' });
 
   // Decision Receipts & Export State
   const [receipts, setReceipts] = useState<DecisionReceiptItem[]>([]);
   const [selectedReceiptModal, setSelectedReceiptModal] = useState<DecisionReceiptItem | null>(null);
-  const [receiptRedactMode, setReceiptRedactMode] = useState<boolean>(true);
+  const [sharingReceiptId, setSharingReceiptId] = useState<string | null>(null);
 
   // Failure Lab State
   const [failureLabScenario, setFailureLabScenario] = useState<
@@ -669,6 +683,8 @@ export default function App() {
     setSelectedReceiptModal(null);
     setRegisteredAgent(null);
     setAgentCredentials(null);
+    setMcpProbe({ status: 'Not configured' });
+    setSdkProbe({ status: 'Not configured' });
   }, []);
 
   // -----------------------------------------------------------
@@ -869,7 +885,7 @@ export default function App() {
 
   const fetchReceipts = useCallback(async () => {
     try {
-      const res = await authFetch('/api/v1/receipts?redact=false');
+      const res = await authFetch('/api/v1/receipts?limit=100');
       if (res.ok) {
         const data = await res.json().catch(() => []);
         setReceipts(Array.isArray(data) ? data : []);
@@ -1349,33 +1365,66 @@ export default function App() {
   };
 
   // -----------------------------------------------------------
-  // Issue API Key
+  // Issue / Rotate / Revoke API Key
   // -----------------------------------------------------------
-  const handleCreateApiKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeProjectId) return;
+  const createProjectApiKey = async (name: string, scopes: string[] = ['*']): Promise<ApiKeyItem | null> => {
+    if (!activeProjectId) return null;
     try {
       const res = await authFetch(`/api/v1/projects/${encodeURIComponent(activeProjectId)}/keys`, {
         method: 'POST',
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify({ name, scopes }),
       });
       if (res.ok) {
-        const data = await res.json().catch(() => null);
+        const data = (await res.json().catch(() => null)) as ApiKeyItem | null;
         if (data) setNewlyCreatedKey(data);
         fetchApiKeys(activeProjectId);
+        fetchAudits();
         showNotification('API Key issued successfully. Copy your plaintext token now.', 'success');
+        return data;
       } else {
         const err = await res.json().catch(() => ({}));
         showNotification(err.detail || err.error || 'Failed to issue API key', 'error');
+        return null;
       }
     } catch {
       showNotification('Failed to issue API key', 'error');
+      return null;
     }
   };
 
-  // -----------------------------------------------------------
-  // Revoke API Key
-  // -----------------------------------------------------------
+  const handleCreateApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createProjectApiKey(newKeyName, ['*']);
+  };
+
+  const handleRotateApiKey = async (keyId: string): Promise<ApiKeyItem | null> => {
+    if (!activeProjectId) return null;
+    try {
+      const res = await authFetch(
+        `/api/v1/projects/${encodeURIComponent(activeProjectId)}/keys/${encodeURIComponent(keyId)}/rotate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as ApiKeyItem | null;
+        if (data) setNewlyCreatedKey(data);
+        fetchApiKeys(activeProjectId);
+        fetchAudits();
+        showNotification('API Key rotated. Previous key is now revoked — copy the new token now.', 'success');
+        return data;
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.detail || err.error || 'Failed to rotate API key', 'error');
+        return null;
+      }
+    } catch {
+      showNotification('Failed to rotate API key', 'error');
+      return null;
+    }
+  };
+
   const executeRevokeApiKey = async (keyId: string) => {
     try {
       const res = await authFetch(`/api/v1/projects/${encodeURIComponent(activeProjectId)}/keys/${encodeURIComponent(keyId)}`, {
@@ -1384,6 +1433,7 @@ export default function App() {
       if (res.ok) {
         showNotification('Key revoked immediately.', 'info');
         fetchApiKeys(activeProjectId);
+        fetchAudits();
       } else {
         const err = await res.json().catch(() => ({}));
         showNotification(err.detail || err.error || 'Failed to revoke key', 'error');
@@ -2121,6 +2171,7 @@ export default function App() {
 
   const navItems = [
     { id: 'overview' as NavSection, label: 'Platform Overview', icon: Activity },
+    { id: 'connect_agent' as NavSection, label: 'Connect Your Agent', icon: Plug, badge: 'HUB' },
     { id: 'billing' as NavSection, label: 'Plans & Billing', icon: CreditCard, badge: entitlements?.is_pro ? 'PRO' : 'FREE' },
     { id: 'fact_intelligence' as NavSection, label: 'Fact Freshness & Change Radar', icon: Zap },
     { id: 'tool_mcp_gateway' as NavSection, label: 'Tool Drift & MCP Gateway', icon: Terminal },
@@ -2240,7 +2291,7 @@ export default function App() {
             </div>
 
             <div className="text-[11px] font-mono text-slate-400 pt-4 border-t border-slate-800/80">
-              Tenant Isolation • Scrypt + TimingSafe • Firestore Sync Ready
+              Tenant Isolation • Scrypt + TimingSafe • Optional Firestore Sync
             </div>
           </div>
 
@@ -2317,7 +2368,7 @@ export default function App() {
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
               </svg>
-              <span>Continue with Google (Firestore Workspace Sync)</span>
+              <span>Continue with Google (Optional Firestore Workspace Sync)</span>
             </button>
 
             <div className="relative">
@@ -2434,16 +2485,16 @@ export default function App() {
             <span className="leading-snug">
               {currentUser.authProvider === 'google' ? (
                 <>
-                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your workspace and{' '}
-                  <strong className="text-emerald-300 font-mono">Firestore</strong> sync are active for tenant ({currentUser.tenantId}).
+                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your workspace and optional{' '}
+                  <strong className="text-emerald-300 font-mono">Firestore</strong> cloud sync are active for tenant ({currentUser.tenantId}).
                 </>
               ) : currentUser.authProvider === 'sandbox' ? (
                 <>
-                  <strong className="text-white">Isolated Sandbox Mode:</strong> Running in tenant ({currentUser.tenantId}). Link a Google account anytime to persist across devices.
+                  <strong className="text-white">Isolated Sandbox Mode:</strong> Running in tenant ({currentUser.tenantId}). Link a Google account anytime for cross-device sync.
                 </>
               ) : (
                 <>
-                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your isolated workspace ({currentUser.tenantId}) is active and persisted.
+                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your isolated workspace ({currentUser.tenantId}) is active on server storage.
                 </>
               )}
             </span>
@@ -2480,7 +2531,7 @@ export default function App() {
           <div className="flex items-center space-x-3">
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 focus:outline-none"
+              className={`md:hidden p-2 rounded-lg focus:outline-none ${isDark ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'}`}
               aria-label="Toggle menu"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -2540,7 +2591,7 @@ export default function App() {
               <span className={`w-2 h-2 rounded-full ${isBackendLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
               <span className="text-[11px] hidden sm:inline">
                 {isBackendLive
-                  ? `Live Engine (${systemStatus?.database || 'PostgreSQL'})`
+                  ? `Live Engine (${systemStatus?.database || 'Detecting...'})`
                   : storageUnavailableDetail
                   ? 'Storage Unavailable (503)'
                   : 'Connecting...'}
@@ -2553,7 +2604,9 @@ export default function App() {
               onClick={() => setActiveSection('billing')}
               className={`hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono font-semibold transition-colors ${
                 entitlements?.is_pro
-                  ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25'
+                  ? isDark
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25'
+                    : 'bg-cyan-50 text-cyan-800 border-cyan-300 hover:bg-cyan-100'
                   : isDark
                   ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-cyan-500/60'
                   : 'bg-slate-100 text-slate-800 border-slate-300 hover:border-cyan-500'
@@ -2565,7 +2618,7 @@ export default function App() {
             </button>
 
             {/* PWA Install Button */}
-            <PWAInstallButton />
+            <PWAInstallButton isDark={isDark} />
 
             {/* Dark / Light Toggle */}
             <button
@@ -2694,8 +2747,8 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between text-[11px]">
                 <span className={textMuted}>Storage:</span>
-                <span className="font-mono text-[10px] text-emerald-400 font-medium">
-                  {systemStatus?.database || 'PostgreSQL'}
+                <span className="font-mono text-[10px] text-emerald-500 font-medium">
+                  {systemStatus?.database || 'Detecting...'}
                 </span>
               </div>
             </div>
@@ -2737,11 +2790,11 @@ export default function App() {
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => setActiveSection('integrations')}
+                      onClick={() => setActiveSection('connect_agent')}
                       className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center space-x-2 transition-all shadow-sm"
                     >
-                      <Terminal className="w-4 h-4" />
-                      <span>Build with CCK</span>
+                      <Plug className="w-4 h-4" />
+                      <span>Connect Your Agent</span>
                     </button>
                     <button
                       onClick={() => setActiveSection('benchmark')}
@@ -2801,24 +2854,35 @@ export default function App() {
 
               {/* If no agents are connected, show Onboarding CTA */}
               {agents.length === 0 && (
-                <div className={`rounded-2xl border p-6 border-cyan-500/30 bg-gradient-to-r from-cyan-950/30 to-indigo-950/20 ${bgCard}`}>
+                <div className={`rounded-2xl border p-6 border-cyan-500/30 ${isDark ? 'bg-gradient-to-r from-cyan-950/30 to-indigo-950/20' : 'bg-gradient-to-r from-cyan-50 to-indigo-50'} ${bgCard}`}>
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex items-center space-x-2">
-                        <Bot className="w-5 h-5 text-cyan-400" />
-                        <h3 className="font-bold text-sm text-cyan-300">Connect Your First Autonomous Agent</h3>
+                        <Bot className="w-5 h-5 text-cyan-500" />
+                        <h3 className={`font-bold text-sm ${isDark ? 'text-cyan-300' : 'text-cyan-900'}`}>Connect Your First Autonomous Agent</h3>
                       </div>
                       <p className={`text-xs ${textMuted} max-w-xl leading-relaxed`}>
-                        CCK sits directly in front of your agent&apos;s tool execution path. Connect LangGraph, OpenAI, or Custom REST agents to ensure decisions never trigger mutations on invalid or stale evidence.
+                        CCK sits directly in front of your agent&apos;s tool execution path via MCP (Streamable HTTP / stdio), Python SDK, or TypeScript SDK. Configure and live-test in under 2 minutes.
                       </p>
                     </div>
-                    <button
-                      onClick={() => setShowConnectAgentModal(true)}
-                      className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-2 transition-all shrink-0 shadow-md shadow-cyan-500/20"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>Connect AI Agent</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => setActiveSection('connect_agent')}
+                        className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-2 transition-all shadow-md shadow-cyan-500/20"
+                      >
+                        <Plug className="w-4 h-4" />
+                        <span>Open Connect Hub</span>
+                      </button>
+                      <button
+                        onClick={() => setShowConnectAgentModal(true)}
+                        className={`px-3.5 py-2.5 rounded-xl border font-semibold text-xs flex items-center space-x-1.5 transition-all ${
+                          isDark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Agent Wizard</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -2898,31 +2962,31 @@ export default function App() {
                         <th className="py-2 px-3">Timestamp</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800">
+                    <tbody className={`divide-y ${borderSubtle}`}>
                       {audits.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-8 text-center text-xs text-slate-400 font-mono">
+                          <td colSpan={5} className={`py-8 text-center text-xs font-mono ${textMuted}`}>
                             No evaluated actions yet. Connect an agent or run an action evaluation to see live entries.
                           </td>
                         </tr>
                       ) : (
                         audits.slice(0, 5).map((a) => (
-                          <tr key={a.audit_id} className="hover:bg-slate-800/40">
+                          <tr key={a.audit_id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
                             <td className="py-2.5 px-3">
                               <span
                                 className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
                                   a.verdict.decision === 'ALLOW'
-                                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                    ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
                                     : a.verdict.decision === 'BLOCK'
-                                    ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                                    : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                                    ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                                    : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                                 }`}
                               >
                                 {a.verdict.decision}
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 font-mono text-slate-300">{a.action_id}</td>
-                            <td className="py-2.5 px-3 font-mono text-slate-400">{a.agent_id}</td>
+                            <td className={`py-2.5 px-3 font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{a.action_id}</td>
+                            <td className={`py-2.5 px-3 font-mono ${textMuted}`}>{a.agent_id}</td>
                             <td className="py-2.5 px-3 font-mono">
                               <span
                                 className={
@@ -3027,6 +3091,42 @@ export default function App() {
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ======================================================= */}
+          {/* CONNECT YOUR AGENT HUB (MCP, SDKs, KEYS, STATUS)       */}
+          {/* ======================================================= */}
+          {activeSection === 'connect_agent' && (
+            <ConnectAgentHubView
+              isDark={isDark}
+              bgCard={bgCard}
+              bgSubtle={bgSubtle}
+              textMuted={textMuted}
+              borderSubtle={borderSubtle}
+              activeProjectId={activeProjectId}
+              tenantId={currentUser.tenantId}
+              liveOrigin={liveOrigin}
+              apiKeys={apiKeys}
+              agents={agents}
+              audits={audits}
+              newlyCreatedKey={newlyCreatedKey}
+              onDismissNewKey={() => setNewlyCreatedKey(null)}
+              onCreateKey={createProjectApiKey}
+              onRotateKey={handleRotateApiKey}
+              onRevokeKey={executeRevokeApiKey}
+              onRefreshKeys={() => fetchApiKeys(activeProjectId)}
+              onOpenAgentWizard={() => {
+                setOnboardingStep(1);
+                setShowConnectAgentModal(true);
+              }}
+              mcpConfig={mcpConfig}
+              mcpProbe={mcpProbe}
+              onMcpProbeChange={setMcpProbe}
+              sdkProbe={sdkProbe}
+              onSdkProbeChange={setSdkProbe}
+              authFetch={authFetch}
+              onNotification={showNotification}
+            />
           )}
 
           {/* ======================================================= */}
@@ -3146,27 +3246,27 @@ export default function App() {
                       <div className="grid grid-cols-2 gap-2 text-xs">
                         <div className={`p-2.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                           <div className={`text-[10px] uppercase font-mono ${textMuted}`}>Guarded Capability</div>
-                          <div className="font-mono text-cyan-300 font-semibold truncate mt-0.5">{agent.target_capability}</div>
+                          <div className={`font-mono font-semibold truncate mt-0.5 ${isDark ? 'text-cyan-300' : 'text-cyan-700'}`}>{agent.target_capability}</div>
                         </div>
                         <div className={`p-2.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                           <div className={`text-[10px] uppercase font-mono ${textMuted}`}>Target Resource</div>
-                          <div className="font-mono text-slate-200 font-semibold truncate mt-0.5">{agent.target_resource}</div>
+                          <div className={`font-mono font-semibold truncate mt-0.5 ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{agent.target_resource}</div>
                         </div>
                         <div className={`p-2.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                           <div className={`text-[10px] uppercase font-mono ${textMuted}`}>Guardrail Mode</div>
-                          <div className="font-mono text-amber-300 font-semibold text-[11px] mt-0.5">{agent.guardrail_mode}</div>
+                          <div className={`font-mono font-semibold text-[11px] mt-0.5 ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>{agent.guardrail_mode}</div>
                         </div>
                         <div className={`p-2.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                           <div className={`text-[10px] uppercase font-mono ${textMuted}`}>Freshness TTL</div>
-                          <div className="font-mono text-slate-200 font-semibold mt-0.5">{agent.freshness_ttl_seconds}s</div>
+                          <div className={`font-mono font-semibold mt-0.5 ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{agent.freshness_ttl_seconds}s</div>
                         </div>
                       </div>
 
                       {/* Live Telemetry Bar */}
-                      <div className="flex items-center justify-between text-xs font-mono py-1.5 px-3 rounded-lg bg-slate-950/50 border border-slate-800">
+                      <div className={`flex items-center justify-between text-xs font-mono py-1.5 px-3 rounded-lg border ${bgSubtle} ${borderSubtle}`}>
                         <div className="flex items-center space-x-3">
-                          <span>Checks: <strong className="text-cyan-400">{agent.total_evaluations}</strong></span>
-                          <span>Drift Blocked: <strong className="text-rose-400">{agent.blocked_evaluations}</strong></span>
+                          <span>Checks: <strong className={isDark ? 'text-cyan-400' : 'text-cyan-700'}>{agent.total_evaluations}</strong></span>
+                          <span>Drift Blocked: <strong className="text-rose-500">{agent.blocked_evaluations}</strong></span>
                         </div>
                         <span className={`text-[10px] ${textMuted}`}>
                           {agent.last_evaluated_at ? `Last: ${new Date(agent.last_evaluated_at).toLocaleTimeString()}` : 'Never evaluated'}
@@ -3174,14 +3274,18 @@ export default function App() {
                       </div>
 
                       {/* Interactive Controls */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                      <div className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t ${borderSubtle}`}>
                         <div className="flex items-center space-x-2">
                           <button
                             onClick={() => {
                               setPlaygroundAgent(agent);
                               setShowPlaygroundModal(true);
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold font-mono transition-colors flex items-center space-x-1"
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold font-mono transition-colors flex items-center space-x-1 ${
+                              isDark
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
+                            }`}
                             title="Open Interactive Live Testing Playground & Code Generator"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
@@ -3190,14 +3294,22 @@ export default function App() {
                           <button
                             onClick={() => handleTestAgentGate(agent)}
                             disabled={testingAgentId === agent.agent_id}
-                            className="px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-xs font-bold font-mono transition-colors"
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold font-mono transition-colors ${
+                              isDark
+                                ? 'bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
+                                : 'bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border-cyan-300'
+                            }`}
                           >
                             {testingAgentId === agent.agent_id ? 'Evaluating...' : '⚡ Quick Gate'}
                           </button>
                           <button
                             onClick={() => handleToggleAgentDrift(agent)}
                             disabled={togglingAgentId === agent.agent_id}
-                            className="px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-medium font-mono transition-colors"
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-medium font-mono transition-colors ${
+                              isDark
+                                ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                            }`}
                           >
                             {togglingAgentId === agent.agent_id ? 'Toggling...' : 'Toggle Drift'}
                           </button>
@@ -3206,7 +3318,7 @@ export default function App() {
                           {agent.status === 'CONNECTED' && (
                             <button
                               onClick={() => handleDisconnectAgent(agent.agent_id)}
-                              className="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors text-xs flex items-center gap-1 font-mono"
+                              className={`px-2.5 py-1.5 rounded-lg hover:bg-amber-500/10 transition-colors text-xs flex items-center gap-1 font-mono ${textMuted} hover:text-amber-500`}
                               title="Disconnect Agent (Revoke session without deleting data)"
                             >
                               <WifiOff className="w-3.5 h-3.5" /> Disconnect
@@ -3214,14 +3326,14 @@ export default function App() {
                           )}
                           <button
                             onClick={() => handleExportAgentData(agent.agent_id)}
-                            className="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors text-xs flex items-center gap-1 font-mono"
+                            className={`px-2.5 py-1.5 rounded-lg hover:bg-cyan-500/10 transition-colors text-xs flex items-center gap-1 font-mono ${textMuted} hover:text-cyan-500`}
                             title="Export Agent Audit & Capability Receipts"
                           >
                             <Download className="w-3.5 h-3.5" /> Export
                           </button>
                           <button
                             onClick={() => setConfirmDeleteAgentId(agent.agent_id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                            className={`p-1.5 rounded-lg hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${textMuted}`}
                             title="Permanently Delete Agent"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -3357,33 +3469,33 @@ export default function App() {
 
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                       <div className={`p-3.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
-                        <div className="text-[10px] font-mono text-cyan-400 uppercase font-bold mb-1">Step 1 • Initial State</div>
-                        <div className="font-semibold text-slate-200 mb-1">Agent Observes Fact</div>
+                        <div className="text-[10px] font-mono text-cyan-500 uppercase font-bold mb-1">Step 1 • Initial State</div>
+                        <div className={`font-semibold mb-1 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>Agent Observes Fact</div>
                         <div className={`text-[11px] ${textMuted} font-mono`}>
                           {failureLabResult.entity_id}: {JSON.stringify(failureLabResult.before_drift.fact_value)} ({failureLabResult.before_drift.fact_state})
                         </div>
                       </div>
 
                       <div className={`p-3.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
-                        <div className="text-[10px] font-mono text-emerald-400 uppercase font-bold mb-1">Step 2 • Before Drift</div>
-                        <div className="font-semibold text-slate-200 mb-1">Action Gate Verdict: ALLOW</div>
+                        <div className="text-[10px] font-mono text-emerald-500 uppercase font-bold mb-1">Step 2 • Before Drift</div>
+                        <div className={`font-semibold mb-1 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>Action Gate Verdict: ALLOW</div>
                         <div className={`text-[11px] ${textMuted}`}>
                           Precondition valid. Action permitted to proceed.
                         </div>
                       </div>
 
-                      <div className={`p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/5`}>
-                        <div className="text-[10px] font-mono text-amber-400 uppercase font-bold mb-1">Step 3 • Drift Occurs</div>
-                        <div className="font-semibold text-amber-300 mb-1">External System Drift</div>
-                        <div className="text-[11px] text-amber-200/80 font-mono">
+                      <div className={`p-3.5 rounded-xl border border-amber-500/30 ${isDark ? 'bg-amber-500/5' : 'bg-amber-50'}`}>
+                        <div className="text-[10px] font-mono text-amber-500 uppercase font-bold mb-1">Step 3 • Drift Occurs</div>
+                        <div className={`font-semibold mb-1 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>External System Drift</div>
+                        <div className={`text-[11px] font-mono ${isDark ? 'text-amber-200/80' : 'text-amber-900'}`}>
                           {failureLabResult.drift_event.source}: {failureLabResult.drift_event.field} &rarr; {JSON.stringify(failureLabResult.drift_event.new_value)}
                         </div>
                       </div>
 
-                      <div className={`p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/5`}>
-                        <div className="text-[10px] font-mono text-rose-400 uppercase font-bold mb-1">Step 4 • After Drift</div>
-                        <div className="font-semibold text-rose-300 mb-1">Action Gate Verdict: BLOCK</div>
-                        <div className="text-[11px] text-rose-200/80">
+                      <div className={`p-3.5 rounded-xl border border-rose-500/30 ${isDark ? 'bg-rose-500/5' : 'bg-rose-50'}`}>
+                        <div className="text-[10px] font-mono text-rose-500 uppercase font-bold mb-1">Step 4 • After Drift</div>
+                        <div className={`font-semibold mb-1 ${isDark ? 'text-rose-300' : 'text-rose-800'}`}>Action Gate Verdict: BLOCK</div>
+                        <div className={`text-[11px] ${isDark ? 'text-rose-200/80' : 'text-rose-900'}`}>
                           Precondition drift detected. Zero mutations released.
                         </div>
                       </div>
@@ -3393,27 +3505,27 @@ export default function App() {
                   {/* Side-by-Side Comparison */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {/* Before Drift Card */}
-                    <div className="p-5 rounded-2xl border border-emerald-500/40 bg-emerald-950/20 text-xs space-y-3">
+                    <div className={`p-5 rounded-2xl border border-emerald-500/40 text-xs space-y-3 ${isDark ? 'bg-emerald-950/20' : 'bg-emerald-50/70'}`}>
                       <div className="flex items-center justify-between pb-2 border-b border-emerald-500/20">
-                        <span className="font-bold text-emerald-400 flex items-center space-x-1.5">
+                        <span className="font-bold text-emerald-500 flex items-center space-x-1.5">
                           <CheckCircle2 className="w-4 h-4" />
                           <span>Before Evidence Drift</span>
                         </span>
-                        <span className="px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        <span className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-emerald-500/40 ${isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-800'}`}>
                           VERDICT: {failureLabResult.before_drift.verdict}
                         </span>
                       </div>
 
                       <div>
                         <div className={`text-[11px] ${textMuted}`}>Observed Precondition:</div>
-                        <div className="font-mono text-slate-200 font-semibold mt-0.5">
+                        <div className={`font-mono font-semibold mt-0.5 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
                           Value: {JSON.stringify(failureLabResult.before_drift.fact_value)} ({failureLabResult.before_drift.fact_state})
                         </div>
                       </div>
 
                       <div>
                         <div className={`text-[11px] ${textMuted}`}>Gate Explanation:</div>
-                        <p className="text-slate-300 mt-0.5 leading-relaxed">
+                        <p className={`mt-0.5 leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                           {failureLabResult.before_drift.reason}
                         </p>
                       </div>
@@ -3423,7 +3535,7 @@ export default function App() {
                           onClick={() => {
                             setSelectedReceiptModal(failureLabResult.before_drift.receipt);
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
+                          className={`px-3 py-1.5 rounded-lg border border-emerald-500/30 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors ${isDark ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'}`}
                         >
                           <FileCheck className="w-3.5 h-3.5" />
                           <span>Inspect Decision Receipt #1</span>
@@ -3432,27 +3544,27 @@ export default function App() {
                     </div>
 
                     {/* After Drift Card */}
-                    <div className="p-5 rounded-2xl border border-rose-500/40 bg-rose-950/20 text-xs space-y-3">
+                    <div className={`p-5 rounded-2xl border border-rose-500/40 text-xs space-y-3 ${isDark ? 'bg-rose-950/20' : 'bg-rose-50/70'}`}>
                       <div className="flex items-center justify-between pb-2 border-b border-rose-500/20">
-                        <span className="font-bold text-rose-400 flex items-center space-x-1.5">
+                        <span className="font-bold text-rose-500 flex items-center space-x-1.5">
                           <XCircle className="w-4 h-4" />
                           <span>After Evidence Drift (CCK Zero-Bypass)</span>
                         </span>
-                        <span className="px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                        <span className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-rose-500/40 ${isDark ? 'bg-rose-500/20 text-rose-300' : 'bg-rose-100 text-rose-800'}`}>
                           VERDICT: {failureLabResult.after_drift.verdict}
                         </span>
                       </div>
 
                       <div>
                         <div className={`text-[11px] ${textMuted}`}>Drifted State Detected:</div>
-                        <div className="font-mono text-rose-200 font-semibold mt-0.5">
+                        <div className={`font-mono font-semibold mt-0.5 ${isDark ? 'text-rose-200' : 'text-rose-900'}`}>
                           Value: {JSON.stringify(failureLabResult.after_drift.fact_value)} ({failureLabResult.after_drift.fact_state})
                         </div>
                       </div>
 
                       <div>
                         <div className={`text-[11px] ${textMuted}`}>Gate Explanation:</div>
-                        <p className="text-rose-200/90 mt-0.5 leading-relaxed font-mono">
+                        <p className={`mt-0.5 leading-relaxed font-mono ${isDark ? 'text-rose-200/90' : 'text-rose-900'}`}>
                           {failureLabResult.after_drift.reason}
                         </p>
                       </div>
@@ -3464,7 +3576,7 @@ export default function App() {
                               setSelectedReceiptModal(failureLabResult.after_drift.receipt);
                             }
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
+                          className={`px-3 py-1.5 rounded-lg border border-rose-500/30 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors ${isDark ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300' : 'bg-rose-100 hover:bg-rose-200 text-rose-800'}`}
                         >
                           <FileCheck className="w-3.5 h-3.5" />
                           <span>Inspect Decision Receipt #2</span>
@@ -3474,7 +3586,9 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleExportReceipt(failureLabResult.after_drift.receipt.receipt_id, 'html')}
-                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold text-[11px] flex items-center space-x-1.5 transition-colors"
+                            className={`px-3 py-1.5 rounded-lg border font-semibold text-[11px] flex items-center space-x-1.5 transition-colors ${
+                              isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700' : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
                           >
                             <Printer className="w-3.5 h-3.5" />
                             <span>Printable HTML Receipt</span>
@@ -3506,7 +3620,7 @@ export default function App() {
                 <div className="flex items-center space-x-2">
                   <button
                     onClick={fetchReceipts}
-                    className={`p-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center space-x-1.5`}
+                    className={`p-2 rounded-xl border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} text-xs font-semibold flex items-center space-x-1.5`}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Refresh</span>
@@ -3533,28 +3647,28 @@ export default function App() {
                   {receipts.map((rcpt) => (
                     <div
                       key={rcpt.receipt_id}
-                      className={`p-4 rounded-xl border ${bgCard} flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors hover:border-slate-700`}
+                      className={`p-4 rounded-xl border ${bgCard} flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${isDark ? 'hover:border-slate-700' : 'hover:border-slate-300'}`}
                     >
                       <div className="space-y-1">
                         <div className="flex items-center space-x-2.5">
                           <span
                             className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
                               rcpt.status === 'ALLOW'
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
                                 : rcpt.status === 'BLOCK'
-                                ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                                : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                                ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                             }`}
                           >
                             {rcpt.status}
                           </span>
-                          <span className="font-mono text-xs font-bold text-cyan-400">{rcpt.receipt_id}</span>
+                          <span className="font-mono text-xs font-bold text-cyan-500">{rcpt.receipt_id}</span>
                           <span className={`text-[11px] font-mono ${textMuted}`}>
                             {new Date(rcpt.timestamp).toLocaleTimeString()}
                           </span>
                         </div>
 
-                        <div className="text-xs text-slate-300 font-mono">
+                        <div className={`text-xs font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                           {rcpt.action.capability} &rarr; {rcpt.action.target}
                         </div>
 
@@ -3573,7 +3687,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleExportReceipt(rcpt.receipt_id, 'html')}
-                          className={`p-2 rounded-lg border ${borderSubtle} hover:bg-slate-800 text-slate-300 text-xs`}
+                          className={`p-2 rounded-lg border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} text-xs`}
                           title="Print / HTML View"
                         >
                           <Printer className="w-3.5 h-3.5" />
@@ -3581,7 +3695,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleExportReceipt(rcpt.receipt_id, 'json')}
-                          className={`p-2 rounded-lg border ${borderSubtle} hover:bg-slate-800 text-slate-300 text-xs`}
+                          className={`p-2 rounded-lg border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} text-xs`}
                           title="Download JSON"
                         >
                           <Download className="w-3.5 h-3.5" />
@@ -3869,7 +3983,7 @@ export default function App() {
                       <button
                         onClick={() => setShowNewProjectModal(false)}
                         aria-label="Close modal"
-                        className="text-slate-400 hover:text-white"
+                        className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
                       >
                         <X className="w-5 h-5" />
                       </button>
@@ -4011,38 +4125,68 @@ export default function App() {
                         <tr className={`border-b ${borderSubtle} ${textMuted} font-mono`}>
                           <th className="py-2 px-3">Name</th>
                           <th className="py-2 px-3">Prefix</th>
+                          <th className="py-2 px-3">Scopes</th>
                           <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Last Used</th>
                           <th className="py-2 px-3">Created At</th>
-                          <th className="py-2 px-3 text-center">Action</th>
+                          <th className="py-2 px-3 text-center">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800 font-mono">
+                      <tbody className={`divide-y ${borderSubtle} font-mono`}>
                         {apiKeys.map((k) => (
-                          <tr key={k.key_id} className="hover:bg-slate-800/40">
-                            <td className="py-2.5 px-3 font-sans font-medium text-slate-200">{k.name}</td>
-                            <td className="py-2.5 px-3 text-cyan-400">{k.key_prefix}</td>
+                          <tr key={k.key_id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                            <td className={`py-2.5 px-3 font-sans font-medium ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{k.name}</td>
+                            <td className="py-2.5 px-3 text-cyan-500">{k.key_prefix}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-wrap gap-1">
+                                {(k.scopes && k.scopes.length > 0 ? k.scopes : ['*']).map((sc) => (
+                                  <span
+                                    key={sc}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                                      isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    {sc}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
                             <td className="py-2.5 px-3">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                   k.is_active
-                                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                    : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                    ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                                    : 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
                                 }`}
                               >
                                 {k.is_active ? 'ACTIVE' : 'REVOKED'}
                               </span>
                             </td>
                             <td className={`py-2.5 px-3 ${textMuted}`}>
+                              {k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'Never used'}
+                            </td>
+                            <td className={`py-2.5 px-3 ${textMuted}`}>
                               {new Date(k.created_at).toLocaleDateString()}
                             </td>
                             <td className="py-2.5 px-3 text-center">
                               {k.is_active && (
-                                <button
-                                  onClick={() => setConfirmRevokeKeyId(k.key_id)}
-                                  className="text-rose-400 hover:text-rose-300 text-xs font-sans hover:underline"
-                                >
-                                  Revoke
-                                </button>
+                                <div className="inline-flex items-center space-x-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRotateApiKey(k.key_id)}
+                                    className="text-cyan-500 hover:text-cyan-400 text-xs font-sans inline-flex items-center space-x-1 hover:underline"
+                                  >
+                                    <RotateCw className="w-3 h-3" />
+                                    <span>Rotate</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRevokeKeyId(k.key_id)}
+                                    className="text-rose-500 hover:text-rose-400 text-xs font-sans hover:underline"
+                                  >
+                                    Revoke
+                                  </button>
+                                </div>
                               )}
                             </td>
                           </tr>
@@ -4072,7 +4216,7 @@ export default function App() {
 
               {/* MCP Protocol Server Card */}
               <div className={`rounded-2xl border p-5 ${bgCard}`}>
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex items-center space-x-2">
                     <span className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-xs font-mono font-bold text-indigo-400">
                       MCP
@@ -4084,9 +4228,28 @@ export default function App() {
                       </p>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    Streamable HTTP Verified
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                        mcpProbe.status === 'Connected'
+                          ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                          : mcpProbe.status === 'Authentication failed' ||
+                            mcpProbe.status === 'Connection failed' ||
+                            mcpProbe.status === 'Tool validation failed'
+                          ? 'bg-rose-500/10 text-rose-500 border-rose-500/30'
+                          : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                      }`}
+                    >
+                      {mcpProbe.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('connect_agent')}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px]"
+                    >
+                      Test Live in Connect Hub
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-3 text-xs">
@@ -4167,14 +4330,14 @@ export default function App() {
                 {/* Python SDK */}
                 <div className={`rounded-2xl border p-5 ${bgCard}`}>
                   <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center space-x-2 font-mono text-xs font-bold text-emerald-400">
+                    <div className="flex items-center space-x-2 font-mono text-xs font-bold text-emerald-500">
                       <Code className="w-4 h-4" />
-                      <span>Python SDK Client</span>
+                      <span>Python SDK Client (packages/cck-python-sdk)</span>
                     </div>
                     <button
                       onClick={() =>
                         copyText(
-                          `from cck.sdk import CCKClient\n\nclient = CCKClient(api_key="cck_live_...")\nverdict = client.evaluate_action(\n    capability="logistics.ship",\n    target="courier.fedex",\n    command="dispatch(order_id=\'1099\')"\n)\nif verdict.is_allowed:\n    execute_shipment()`,
+                          `# Install locally: pip install -e ./packages/cck-python-sdk\nfrom cck_sdk import CCKClient, AgentAction, AgentIdentity\n\nclient = CCKClient(base_url="${liveOrigin}", api_key="cck_live_...")\nverdict = client.evaluate_action(AgentAction(\n    agent=AgentIdentity(agent_id="agt-prod-01", name="Fulfillment Agent"),\n    session_id="sess-01",\n    capability="logistics.ship",\n    target="courier.fedex",\n    command="dispatch(order_id='1099')"\n))\nif verdict.is_allowed:\n    execute_shipment()`,
                           'sdk-py'
                         )
                       }
@@ -4184,14 +4347,17 @@ export default function App() {
                     </button>
                   </div>
                   <pre className="p-3 rounded-xl bg-slate-950 font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed border border-slate-800">
-{`from cck.sdk import CCKClient
+{`# Install locally: pip install -e ./packages/cck-python-sdk
+from cck_sdk import CCKClient, AgentAction, AgentIdentity
 
-client = CCKClient(api_key="cck_live_...")
-verdict = client.evaluate_action(
+client = CCKClient(base_url="${liveOrigin}", api_key="cck_live_...")
+verdict = client.evaluate_action(AgentAction(
+    agent=AgentIdentity(agent_id="agt-prod-01", name="Fulfillment Agent"),
+    session_id="sess-01",
     capability="logistics.ship",
     target="courier.fedex",
     command="dispatch(order_id='1099')"
-)
+))
 if verdict.is_allowed:
     execute_shipment()
 else:
@@ -4202,14 +4368,14 @@ else:
                 {/* TypeScript SDK */}
                 <div className={`rounded-2xl border p-5 ${bgCard}`}>
                   <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center space-x-2 font-mono text-xs font-bold text-cyan-400">
+                    <div className="flex items-center space-x-2 font-mono text-xs font-bold text-cyan-500">
                       <Code className="w-4 h-4" />
-                      <span>TypeScript SDK Client</span>
+                      <span>TypeScript SDK Client (packages/cck-ts-sdk)</span>
                     </div>
                     <button
                       onClick={() =>
                         copyText(
-                          `import { CCKClient } from '@cck/sdk';\n\nconst cck = new CCKClient({ apiKey: 'cck_live_...' });\nconst verdict = await cck.evaluateAction({\n  capability: 'logistics.ship',\n  target: 'courier.fedex',\n  command: 'dispatch(order_id="1099")'\n});\nif (verdict.decision === 'ALLOW') {\n  await courier.dispatch();\n}`,
+                          `// Local package: packages/cck-ts-sdk (dist/index.js)\nimport { CCKClient } from './packages/cck-ts-sdk/dist/index.js';\n\nconst cck = new CCKClient({ baseUrl: '${liveOrigin}', apiKey: 'cck_live_...' });\nconst verdict = await cck.evaluateAction({\n  session_id: 'sess-01',\n  agent: { agent_id: 'agt-prod-01', name: 'Fulfillment Agent' },\n  capability: 'logistics.ship',\n  target: 'courier.fedex',\n  command: 'dispatch(order_id="1099")'\n});\nif (verdict.decision === 'ALLOW') {\n  await courier.dispatch();\n}`,
                           'sdk-ts'
                         )
                       }
@@ -4219,10 +4385,13 @@ else:
                     </button>
                   </div>
                   <pre className="p-3 rounded-xl bg-slate-950 font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed border border-slate-800">
-{`import { CCKClient } from '@cck/sdk';
+{`// Local package: packages/cck-ts-sdk (dist/index.js)
+import { CCKClient } from './packages/cck-ts-sdk/dist/index.js';
 
-const cck = new CCKClient({ apiKey: 'cck_live_...' });
+const cck = new CCKClient({ baseUrl: '${liveOrigin}', apiKey: 'cck_live_...' });
 const verdict = await cck.evaluateAction({
+  session_id: 'sess-01',
+  agent: { agent_id: 'agt-prod-01', name: 'Fulfillment Agent' },
   capability: 'logistics.ship',
   target: 'courier.fedex',
   command: 'dispatch(order_id="1099")'
@@ -4269,7 +4438,7 @@ if (verdict.decision === 'ALLOW') {
 
                   {/* Interactive Test Panel */}
                   <div className={`p-4 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
-                    <div className="font-semibold text-slate-200 mb-2">Test Live Webhook Ingestion:</div>
+                    <div className={`font-semibold mb-2 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>Test Live Webhook Ingestion:</div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
                       <div>
                         <label className="block text-[10px] text-slate-400 mb-1">Entity ID</label>
@@ -4368,25 +4537,25 @@ if (verdict.decision === 'ALLOW') {
                         <th className="py-2 px-3 text-center">Drift Simulator</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 font-mono">
+                    <tbody className={`divide-y ${borderSubtle} font-mono`}>
                       {facts.map((f) => (
-                        <tr key={`${f.entity_id}-${f.field_name}`} className="hover:bg-slate-800/40">
-                          <td className="py-2.5 px-3 font-bold text-slate-200">{f.entity_id}</td>
-                          <td className="py-2.5 px-3 text-cyan-400">{f.field_name}</td>
-                          <td className="py-2.5 px-3 text-emerald-300 font-bold">{JSON.stringify(f.value)}</td>
+                        <tr key={`${f.entity_id}-${f.field_name}`} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                          <td className={`py-2.5 px-3 font-bold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{f.entity_id}</td>
+                          <td className="py-2.5 px-3 text-cyan-500">{f.field_name}</td>
+                          <td className={`py-2.5 px-3 font-bold ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{JSON.stringify(f.value)}</td>
                           <td className="py-2.5 px-3">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                 f.state === 'VALID'
-                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                  : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                  ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                                  : 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
                               }`}
                             >
                               {f.state}
                             </span>
                           </td>
-                          <td className="py-2.5 px-3 text-slate-400">v{f.version}</td>
-                          <td className="py-2.5 px-3 font-sans text-slate-400">{f.source}</td>
+                          <td className={`py-2.5 px-3 ${textMuted}`}>v{f.version}</td>
+                          <td className={`py-2.5 px-3 font-sans ${textMuted}`}>{f.source}</td>
                           <td className="py-2.5 px-3 text-center">
                             {f.state === 'VALID' ? (
                               <button
@@ -4449,7 +4618,7 @@ if (verdict.decision === 'ALLOW') {
                       <button
                         onClick={() => setShowAddFactModal(false)}
                         aria-label="Close modal"
-                        className="text-slate-400 hover:text-white"
+                        className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
                       >
                         <X className="w-5 h-5" />
                       </button>
@@ -4555,19 +4724,19 @@ if (verdict.decision === 'ALLOW') {
                         <th className="py-2 px-3">Precondition Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 font-mono">
+                    <tbody className={`divide-y ${borderSubtle} font-mono`}>
                       {dependencies.map((d) => {
                         const matchingFact = facts.find(
                           (f) => f.entity_id === d.required_fact_entity && f.field_name === d.required_fact_field
                         );
                         const isSatisfied = matchingFact && matchingFact.state === 'VALID';
                         return (
-                          <tr key={d.dep_id} className="hover:bg-slate-800/40">
-                            <td className="py-2.5 px-3 font-bold text-cyan-400">{d.action_capability}</td>
-                            <td className="py-2.5 px-3 text-slate-200">
+                          <tr key={d.dep_id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                            <td className="py-2.5 px-3 font-bold text-cyan-500">{d.action_capability}</td>
+                            <td className={`py-2.5 px-3 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
                               {d.required_fact_entity}.{d.required_fact_field}
                             </td>
-                            <td className="py-2.5 px-3 text-slate-400">{d.max_age_seconds}s</td>
+                            <td className={`py-2.5 px-3 ${textMuted}`}>{d.max_age_seconds}s</td>
                             <td className="py-2.5 px-3">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -4596,7 +4765,7 @@ if (verdict.decision === 'ALLOW') {
                       <button
                         onClick={() => setShowAddDepModal(false)}
                         aria-label="Close modal"
-                        className="text-slate-400 hover:text-white"
+                        className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
                       >
                         <X className="w-5 h-5" />
                       </button>
@@ -4809,10 +4978,16 @@ if (verdict.decision === 'ALLOW') {
                 <div
                   className={`rounded-2xl border p-5 animate-in fade-in duration-200 ${
                     gateResult.decision === 'ALLOW'
-                      ? 'bg-emerald-950/40 border-emerald-600/60 text-emerald-200'
+                      ? isDark
+                        ? 'bg-emerald-950/40 border-emerald-600/60 text-emerald-200'
+                        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
                       : gateResult.decision === 'BLOCK'
-                      ? 'bg-rose-950/40 border-rose-600/60 text-rose-200'
-                      : 'bg-amber-950/40 border-amber-600/60 text-amber-200'
+                      ? isDark
+                        ? 'bg-rose-950/40 border-rose-600/60 text-rose-200'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
+                      : isDark
+                        ? 'bg-amber-950/40 border-amber-600/60 text-amber-200'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
@@ -4830,7 +5005,13 @@ if (verdict.decision === 'ALLOW') {
                       </span>
                       <span className="font-mono text-xs opacity-80">Matched: {gateResult.rule}</span>
                       {gateResult.shadowActive && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                            isDark
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : 'bg-amber-100 text-amber-800 border-amber-300'
+                          }`}
+                        >
                           OBSERVE MODE ACTIVE
                         </span>
                       )}
@@ -4845,7 +5026,11 @@ if (verdict.decision === 'ALLOW') {
                   <p className="text-xs leading-relaxed mb-2 font-medium">{gateResult.reason}</p>
 
                   {gateResult.remediation && (
-                    <div className="text-[11px] opacity-90 p-2.5 rounded-lg bg-slate-950/40 border border-slate-700/50 mt-2 font-mono">
+                    <div
+                      className={`text-[11px] opacity-90 p-2.5 rounded-lg border mt-2 font-mono ${
+                        isDark ? 'bg-slate-950/40 border-slate-700/50' : 'bg-white/80 border-slate-300 text-slate-800'
+                      }`}
+                    >
                       Remediation: {gateResult.remediation}
                     </div>
                   )}
@@ -4934,12 +5119,12 @@ if (verdict.decision === 'ALLOW') {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
+                    <button
                     type="button"
                     onClick={handleExportAuditLedger}
-                    className={`px-3.5 py-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center space-x-1.5 shadow-xs shrink-0 transition-colors`}
+                    className={`px-3.5 py-2 rounded-xl border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} font-semibold text-xs flex items-center space-x-1.5 shadow-xs shrink-0 transition-colors`}
                   >
-                    <Download className="w-4 h-4 text-emerald-400" />
+                    <Download className="w-4 h-4 text-emerald-500" />
                     <span>Export Ledger (JSON)</span>
                   </button>
                   <button
@@ -4958,15 +5143,19 @@ if (verdict.decision === 'ALLOW') {
                 <div
                   className={`p-4 rounded-xl border flex items-center justify-between text-xs font-mono animate-in fade-in duration-200 ${
                     chainVerify.verified
-                      ? 'bg-emerald-950/70 border-emerald-700 text-emerald-200'
-                      : 'bg-rose-950/70 border-rose-700 text-rose-200'
+                      ? isDark
+                        ? 'bg-emerald-950/70 border-emerald-700 text-emerald-200'
+                        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      : isDark
+                        ? 'bg-rose-950/70 border-rose-700 text-rose-200'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
                   }`}
                 >
                   <div className="flex items-center space-x-2">
                     {chainVerify.verified ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
                     ) : (
-                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+                      <AlertTriangle className="w-5 h-5 text-rose-500 shrink-0" />
                     )}
                     <div>
                       <div className="font-bold">
@@ -4977,7 +5166,10 @@ if (verdict.decision === 'ALLOW') {
                       <div className="text-[10px] opacity-80">Latest Hash: {chainVerify.latest_hash}</div>
                     </div>
                   </div>
-                  <button onClick={() => setChainVerify(null)} className="text-slate-400 hover:text-white">
+                  <button
+                    onClick={() => setChainVerify(null)}
+                    className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
+                  >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
@@ -4996,29 +5188,29 @@ if (verdict.decision === 'ALLOW') {
                         <th className="py-2 px-3">Timestamp</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 font-mono">
+                    <tbody className={`divide-y ${borderSubtle} font-mono`}>
                       {audits.map((rec) => (
-                        <tr key={rec.audit_id} className="hover:bg-slate-800/40">
+                        <tr key={rec.audit_id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
                           <td className="py-2.5 px-3">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                 rec.verdict.decision === 'ALLOW'
-                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                  ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
                                   : rec.verdict.decision === 'BLOCK'
-                                  ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                                  ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                                  : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                               }`}
                             >
                               {rec.verdict.decision}
                             </span>
                           </td>
-                          <td className="py-2.5 px-3 text-cyan-400" title={rec.action_hash}>
+                          <td className="py-2.5 px-3 text-cyan-500" title={rec.action_hash}>
                             {(rec.action_hash || '').slice(0, 16)}...
                           </td>
-                          <td className="py-2.5 px-3 text-slate-500" title={rec.previous_hash}>
+                          <td className={`py-2.5 px-3 ${textMuted}`} title={rec.previous_hash}>
                             {(rec.previous_hash || '').slice(0, 16)}...
                           </td>
-                          <td className="py-2.5 px-3 text-slate-300">{rec.execution_status}</td>
+                          <td className={`py-2.5 px-3 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{rec.execution_status}</td>
                           <td className={`py-2.5 px-3 ${textMuted}`}>
                             {new Date(rec.recorded_at).toLocaleTimeString()}
                           </td>
@@ -5133,22 +5325,22 @@ if (verdict.decision === 'ALLOW') {
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Storage Engine</div>
-                  <div className="text-xl font-bold text-cyan-400 mt-1">
-                    {systemStatus?.database || 'Supabase PostgreSQL'}
+                  <div className="text-xl font-bold text-cyan-500 mt-1">
+                    {systemStatus?.database || 'Pending'}
                   </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
+                  <div className={`text-[10px] mt-0.5 ${textMuted}`}>
                     {systemStatus?.schema_version ? `Schema v${systemStatus.schema_version} active` : 'Persistence active'}
                   </div>
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Zero-Bypass Policy</div>
-                  <div className="text-xl font-bold text-emerald-400 mt-1">ENFORCED</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Execution adapter gate</div>
+                  <div className="text-xl font-bold text-emerald-500 mt-1">ENFORCED</div>
+                  <div className={`text-[10px] mt-0.5 ${textMuted}`}>Execution adapter gate</div>
                 </div>
                 <div className={`p-4 rounded-xl border ${bgCard}`}>
                   <div className={textMuted}>Audit Algorithm</div>
-                  <div className="text-xl font-bold text-indigo-400 mt-1">SHA-256</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Cryptographic chain</div>
+                  <div className="text-xl font-bold text-indigo-500 mt-1">SHA-256</div>
+                  <div className={`text-[10px] mt-0.5 ${textMuted}`}>Cryptographic chain</div>
                 </div>
               </div>
 
@@ -5161,13 +5353,13 @@ if (verdict.decision === 'ALLOW') {
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                         <div className="flex items-center space-x-2">
                           <span className="font-bold text-sm">{c.name}</span>
-                          <span className="font-mono text-xs text-slate-400">({c.connector_id})</span>
+                          <span className={`font-mono text-xs ${textMuted}`}>({c.connector_id})</span>
                         </div>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
                             c.status === 'HEALTHY'
-                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                              : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                              ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                              : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                           }`}
                         >
                           {c.status}
@@ -5175,13 +5367,13 @@ if (verdict.decision === 'ALLOW') {
                       </div>
                       <p className={`text-xs ${textMuted} mb-3 leading-relaxed`}>{c.description}</p>
                       <div className="flex flex-wrap gap-2 text-[10px] font-mono">
-                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                        <span className={`px-2 py-0.5 rounded border ${isDark ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-300 text-slate-700'}`}>
                           CAS: {c.supports_conditional_writes ? 'Supported' : 'No'}
                         </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                        <span className={`px-2 py-0.5 rounded border ${isDark ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-300 text-slate-700'}`}>
                           Compensation: {c.supports_compensation ? 'Supported' : 'No'}
                         </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                        <span className={`px-2 py-0.5 rounded border ${isDark ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-300 text-slate-700'}`}>
                           Latency: {c.latency_ms}ms
                         </span>
                       </div>
@@ -5460,57 +5652,54 @@ if (verdict.decision === 'ALLOW') {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
           <div className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border p-6 space-y-4 ${bgCard}`}>
             {/* Header */}
-            <div className="flex items-start justify-between pb-3 border-b border-slate-700">
+            <div className={`flex items-start justify-between pb-3 border-b ${borderSubtle}`}>
               <div>
                 <div className="flex items-center space-x-2.5">
-                  <FileCheck className="w-5 h-5 text-indigo-400" />
+                  <FileCheck className="w-5 h-5 text-indigo-500" />
                   <h3 className="font-bold text-base font-mono">CCK DECISION RECEIPT</h3>
                   <span
                     className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
                       selectedReceiptModal.status === 'ALLOW'
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                        ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
                         : selectedReceiptModal.status === 'BLOCK'
-                        ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                        : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                        : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                     }`}
                   >
                     {selectedReceiptModal.status}
                   </span>
                 </div>
-                <div className="text-[11px] font-mono text-cyan-400 mt-0.5">
+                <div className="text-[11px] font-mono text-cyan-500 mt-0.5">
                   ID: {selectedReceiptModal.receipt_id} &bull; Timestamp: {selectedReceiptModal.timestamp}
                 </div>
               </div>
               <button
                 onClick={() => setSelectedReceiptModal(null)}
                 aria-label="Close modal"
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                className={`p-1 rounded-lg ${textMuted} ${isDark ? 'hover:text-white hover:bg-slate-800' : 'hover:text-slate-900 hover:bg-slate-100'}`}
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Redaction Controls */}
-            <div className={`p-3 rounded-xl border flex items-center justify-between text-xs ${bgSubtle} ${borderSubtle}`}>
+            {/* Redaction Status Banner */}
+            <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${bgSubtle} ${borderSubtle}`}>
               <div className="flex items-center space-x-2">
-                <Lock className="w-4 h-4 text-amber-400" />
+                <Lock className="w-4 h-4 text-amber-500 shrink-0" />
                 <span>
-                  <strong>Configurable Redaction:</strong> {receiptRedactMode ? 'Sensitive credentials masked' : 'Unmasked view'}
+                  <strong>Server-Enforced Redaction Active:</strong> Sensitive credentials, tokens, and secrets are automatically masked in all receipt responses.
                 </span>
               </div>
-              <button
-                onClick={() => setReceiptRedactMode(!receiptRedactMode)}
-                className="px-2.5 py-1 rounded-lg border text-[11px] font-mono hover:bg-slate-800 transition-colors"
-              >
-                {receiptRedactMode ? 'Switch to Unmasked' : 'Switch to Redacted'}
-              </button>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-[10px] font-mono font-semibold">
+                MASKED
+              </span>
             </div>
 
             {/* Meta Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className={`p-3 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                 <div className={`text-[10px] font-mono ${textMuted} uppercase`}>Protected Action</div>
-                <div className="font-mono font-semibold text-slate-200 mt-0.5">
+                <div className={`font-mono font-semibold mt-0.5 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
                   {selectedReceiptModal.action?.capability || 'action.evaluate'} &rarr; {selectedReceiptModal.action?.target || 'resource'}
                 </div>
                 <div className={`text-[11px] font-mono ${textMuted} mt-1 truncate`}>
@@ -5520,7 +5709,7 @@ if (verdict.decision === 'ALLOW') {
 
               <div className={`p-3 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
                 <div className={`text-[10px] font-mono ${textMuted} uppercase`}>Entity & Agent</div>
-                <div className="font-mono font-semibold text-slate-200 mt-0.5">
+                <div className={`font-mono font-semibold mt-0.5 ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
                   {selectedReceiptModal.entity_id || 'N/A'}
                 </div>
                 <div className={`text-[11px] font-mono ${textMuted} mt-1`}>
@@ -5530,42 +5719,42 @@ if (verdict.decision === 'ALLOW') {
             </div>
 
             {/* Verdict Explanation */}
-            <div className="p-3.5 rounded-xl border border-slate-700 bg-slate-950 text-xs">
-              <div className="text-[10px] font-mono uppercase text-slate-400 mb-1">Gate Verdict Reasoning</div>
-              <p className="font-mono text-slate-200 leading-relaxed">
+            <div className={`p-3.5 rounded-xl border text-xs ${isDark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}>
+              <div className={`text-[10px] font-mono uppercase mb-1 ${textMuted}`}>Gate Verdict Reasoning</div>
+              <p className={`font-mono leading-relaxed ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
                 {selectedReceiptModal.verdict?.reasoning || 'Decision evaluated against active CCK policies.'}
               </p>
               {selectedReceiptModal.verdict?.remediation_suggestions && selectedReceiptModal.verdict.remediation_suggestions.length > 0 && (
-                <div className="mt-2 text-amber-300 font-mono text-[11px]">
+                <div className="mt-2 text-amber-500 font-mono text-[11px]">
                   &bull; Remediation: {selectedReceiptModal.verdict.remediation_suggestions[0]}
                 </div>
               )}
             </div>
 
             {/* Observed Facts Snapshot */}
-            <div className="p-3 rounded-xl border border-slate-800 bg-slate-950/70 text-xs font-mono">
-              <div className="text-[10px] uppercase text-slate-400 mb-1">Observed Facts Snapshot</div>
-              <pre className="text-[11px] text-slate-300 overflow-x-auto m-0">
+            <div className={`p-3 rounded-xl border text-xs font-mono ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'}`}>
+              <div className={`text-[10px] uppercase mb-1 ${textMuted}`}>Observed Facts Snapshot</div>
+              <pre className={`text-[11px] overflow-x-auto m-0 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                 {JSON.stringify(selectedReceiptModal.relevant_facts || [], null, 2)}
               </pre>
             </div>
 
             {/* Tamper-Evident SHA-256 Ledger Reference */}
-            <div className="p-3 rounded-xl border border-indigo-900/50 bg-indigo-950/20 text-xs font-mono space-y-1">
-              <div className="text-[10px] uppercase text-indigo-400 font-bold">Cryptographic Audit Chain Reference</div>
-              <div className="text-[11px] text-slate-300 truncate">
+            <div className={`p-3 rounded-xl border text-xs font-mono space-y-1 ${isDark ? 'border-indigo-900/50 bg-indigo-950/20' : 'border-indigo-200 bg-indigo-50/70'}`}>
+              <div className="text-[10px] uppercase text-indigo-500 font-bold">Cryptographic Audit Chain Reference</div>
+              <div className={`text-[11px] truncate ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                 Action Hash: {selectedReceiptModal.audit_ref?.action_hash || 'Pending'}
               </div>
-              <div className="text-[11px] text-slate-500 truncate">
+              <div className={`text-[11px] truncate ${textMuted}`}>
                 Previous Hash: {selectedReceiptModal.audit_ref?.previous_hash || 'GENESIS'}
               </div>
-              <div className="text-[10px] text-emerald-400 pt-1">
+              <div className="text-[10px] text-emerald-500 pt-1">
                 &bull; Immutable SHA-256 Hash Chain Verified
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-700">
+            <div className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t ${borderSubtle}`}>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -5579,32 +5768,53 @@ if (verdict.decision === 'ALLOW') {
                 <button
                   type="button"
                   onClick={() => handleExportReceipt(selectedReceiptModal.receipt_id, 'json')}
-                  className={`px-3 py-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center space-x-1.5 transition-colors`}
+                  className={`px-3 py-2 rounded-xl border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} font-semibold text-xs flex items-center space-x-1.5 transition-colors`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Export JSON</span>
                 </button>
 
                 <button
-                  onClick={() => {
-                    if (!selectedReceiptModal.shareable_token) {
-                      showNotification('Share token unavailable for this receipt.', 'error');
-                      return;
+                  type="button"
+                  disabled={sharingReceiptId === selectedReceiptModal.receipt_id}
+                  onClick={async () => {
+                    const id = selectedReceiptModal.receipt_id;
+                    setSharingReceiptId(id);
+                    try {
+                      const res = await authFetch(`/api/v1/receipts/${encodeURIComponent(id)}/share`, {
+                        method: 'POST',
+                        body: JSON.stringify({}),
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok || !data?.share_path) {
+                        showNotification(data?.detail || data?.error || 'Could not generate verification link.', 'error');
+                        return;
+                      }
+                      const shareUrl = `${window.location.origin}${data.share_path}`;
+                      await copyText(shareUrl, 'receipt-share-link');
+                      showNotification('Verified receipt share link copied to clipboard!', 'success');
+                    } catch {
+                      showNotification('Failed to mint receipt verification link.', 'error');
+                    } finally {
+                      setSharingReceiptId(null);
                     }
-                    const shareUrl = `${window.location.origin}/api/v1/receipts/${encodeURIComponent(selectedReceiptModal.receipt_id)}?share=true&share_token=${encodeURIComponent(selectedReceiptModal.shareable_token)}`;
-                    copyText(shareUrl, 'receipt-share-link');
-                    showNotification('Receipt verification link copied to clipboard!', 'success');
                   }}
-                  className={`px-3 py-2 rounded-xl border ${borderSubtle} hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center space-x-1.5 transition-colors`}
+                  className={`px-3 py-2 rounded-xl border ${borderSubtle} ${isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'} font-semibold text-xs flex items-center space-x-1.5 transition-colors disabled:opacity-50`}
                 >
-                  <Share2 className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>{copiedId === 'receipt-share-link' ? 'Copied Link!' : 'Share Link'}</span>
+                  <Share2 className="w-3.5 h-3.5 text-cyan-500" />
+                  <span>
+                    {sharingReceiptId === selectedReceiptModal.receipt_id
+                      ? 'Generating...'
+                      : copiedId === 'receipt-share-link'
+                      ? 'Copied Link!'
+                      : 'Share Link'}
+                  </span>
                 </button>
               </div>
 
               <button
                 onClick={() => setSelectedReceiptModal(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+                className={`px-4 py-2 rounded-xl text-xs font-semibold ${isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}`}
               >
                 Close
               </button>
@@ -5623,10 +5833,10 @@ if (verdict.decision === 'ALLOW') {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
           <div className={`w-full max-w-2xl rounded-2xl border p-6 space-y-5 shadow-2xl ${bgCard}`}>
             {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-700">
+            <div className={`flex items-center justify-between pb-3 border-b ${borderSubtle}`}>
               <div className="flex items-center space-x-2">
-                <Bot className="w-5 h-5 text-cyan-400" />
-                <h3 className="font-bold text-base text-slate-100">Connect Your AI Agent</h3>
+                <Bot className="w-5 h-5 text-cyan-500" />
+                <h3 className={`font-bold text-base ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>Connect Your AI Agent</h3>
               </div>
               <button
                 onClick={() => {
@@ -5634,7 +5844,7 @@ if (verdict.decision === 'ALLOW') {
                   setOnboardingStep(1);
                 }}
                 aria-label="Close modal"
-                className="text-slate-400 hover:text-white"
+                className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -5642,16 +5852,16 @@ if (verdict.decision === 'ALLOW') {
 
             {/* Stepper Progress Bar */}
             <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
-              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 1 ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-slate-800 bg-slate-900/50 text-slate-500'}`}>
+              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 1 ? (isDark ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-cyan-300 bg-cyan-50 text-cyan-800 font-semibold') : `${borderSubtle} ${bgSubtle} ${textMuted}`}`}>
                 1. Register
               </div>
-              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 2 ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-slate-800 bg-slate-900/50 text-slate-500'}`}>
+              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 2 ? (isDark ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-cyan-300 bg-cyan-50 text-cyan-800 font-semibold') : `${borderSubtle} ${bgSubtle} ${textMuted}`}`}>
                 2. Credentials
               </div>
-              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 3 ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-slate-800 bg-slate-900/50 text-slate-500'}`}>
+              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 3 ? (isDark ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-cyan-300 bg-cyan-50 text-cyan-800 font-semibold') : `${borderSubtle} ${bgSubtle} ${textMuted}`}`}>
                 3. Integrate
               </div>
-              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 4 ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-slate-800 bg-slate-900/50 text-slate-500'}`}>
+              <div className={`p-2 rounded-lg border text-center transition-colors ${onboardingStep >= 4 ? (isDark ? 'border-cyan-500/50 bg-cyan-950/30 text-cyan-300' : 'border-cyan-300 bg-cyan-50 text-cyan-800 font-semibold') : `${borderSubtle} ${bgSubtle} ${textMuted}`}`}>
                 4. Verify Live
               </div>
             </div>
@@ -5745,7 +5955,9 @@ if (verdict.decision === 'ALLOW') {
                   <button
                     type="button"
                     onClick={() => setShowConnectAgentModal(false)}
-                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-medium"
+                    className={`px-4 py-2 rounded-xl text-xs font-medium ${
+                      isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
                   >
                     Cancel
                   </button>
@@ -5762,9 +5974,15 @@ if (verdict.decision === 'ALLOW') {
             {/* Step 2: Secret API Key Generation Display */}
             {onboardingStep === 2 && agentCredentials && registeredAgent && (
               <div className="space-y-4 text-xs">
-                <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 space-y-1">
+                <div
+                  className={`p-3 rounded-xl border space-y-1 ${
+                    isDark
+                      ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
                   <div className="flex items-center space-x-2 font-bold">
-                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <AlertTriangle className="w-4 h-4 text-amber-500" />
                     <span>Save Your Secret API Key Now</span>
                   </div>
                   <p className="text-[11px] leading-relaxed">
@@ -5772,16 +5990,26 @@ if (verdict.decision === 'ALLOW') {
                   </p>
                 </div>
 
-                <div className="p-4 rounded-xl border border-slate-700 bg-slate-900/80 space-y-3 font-mono">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px]">
-                    <span>Agent ID: <strong className="text-slate-200">{registeredAgent.agent_id}</strong></span>
-                    <span className="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                <div
+                  className={`p-4 rounded-xl border space-y-3 font-mono ${
+                    isDark ? 'border-slate-700 bg-slate-900/80' : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <div className={`flex items-center justify-between text-[11px] ${textMuted}`}>
+                    <span>Agent ID: <strong className={isDark ? 'text-slate-200' : 'text-slate-900'}>{registeredAgent.agent_id}</strong></span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] border ${
+                        isDark
+                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
                       STATUS: {registeredAgent.status}
                     </span>
                   </div>
 
                   <div>
-                    <div className="text-slate-400 text-[10px] mb-1">AGENT API SECRET KEY</div>
+                    <div className={`text-[10px] mb-1 ${textMuted}`}>AGENT API SECRET KEY</div>
                     <div className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-slate-800">
                       <span className="text-emerald-400 break-all text-xs font-semibold select-all">
                         {agentCredentials.api_key}
@@ -5808,7 +6036,7 @@ if (verdict.decision === 'ALLOW') {
                 <div className="flex justify-between items-center pt-2">
                   <button
                     onClick={() => setOnboardingStep(1)}
-                    className="px-3 py-2 rounded-xl text-slate-400 hover:text-slate-200 text-xs"
+                    className={`px-3 py-2 rounded-xl text-xs ${textMuted} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`}
                   >
                     &larr; Back
                   </button>
@@ -5826,12 +6054,18 @@ if (verdict.decision === 'ALLOW') {
             {onboardingStep === 3 && registeredAgent && agentCredentials && (
               <div className="space-y-4 text-xs">
                 {/* Framework Selector Tabs */}
-                <div className="flex flex-wrap gap-1 border-b border-slate-800 pb-2">
+                <div className={`flex flex-wrap gap-1 border-b pb-2 ${borderSubtle}`}>
                   {(['langgraph', 'openai', 'crewai', 'mcp', 'custom_http'] as const).map((fw) => (
                     <button
                       key={fw}
                       onClick={() => setIntegrationFramework(fw)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors ${integrationFramework === fw ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 font-bold' : 'text-slate-400 hover:text-slate-200'}`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors ${
+                        integrationFramework === fw
+                          ? isDark
+                            ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 font-bold'
+                            : 'bg-cyan-50 text-cyan-800 border border-cyan-300 font-bold'
+                          : `${textMuted} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`
+                      }`}
                     >
                       {fw === 'langgraph' ? 'LangGraph' : fw === 'openai' ? 'OpenAI SDK' : fw === 'crewai' ? 'CrewAI' : fw === 'mcp' ? 'MCP Protocol' : 'TypeScript SDK'}
                     </button>
@@ -5851,8 +6085,8 @@ if (verdict.decision === 'ALLOW') {
                   </button>
 
                   <pre id="framework-code-block" className="whitespace-pre-wrap leading-relaxed">
-{integrationFramework === 'langgraph' && `# 1. Install official SDK
-pip install cck-python-sdk
+{integrationFramework === 'langgraph' && `# 1. Install local workspace SDK (zero external PyPI dependency)
+pip install -e ./packages/cck-python-sdk
 
 import os
 from cck_sdk import CCKClient, AgentAction, AgentIdentity, with_cck_guard
@@ -5875,13 +6109,14 @@ def protected_shipping_tool(order_id: str):
     # Fail-closed wrapper: throws CCKActionBlockedError if fact is stale or invalid!
     return with_cck_guard(cck, action, lambda: print(f"Dispatched order {order_id}"))`}
 
-{integrationFramework === 'openai' && `# 1. Install official SDK
-pip install cck-python-sdk openai
+{integrationFramework === 'openai' && `# 1. Install local workspace SDK (+ optional openai package)
+pip install -e ./packages/cck-python-sdk
 
+import os
 from cck_sdk import CCKClient
 from cck_sdk.openai import CCKOpenAIGuard
 
-cck = CCKClient(api_key="${agentCredentials.api_key}")
+cck = CCKClient(base_url=os.getenv("CCK_BASE_URL", "${liveOrigin}"), api_key="${agentCredentials.api_key}")
 guard = CCKOpenAIGuard(cck, agent_id="${registeredAgent.agent_id}")
 
 # 2. Wrap tool handler call
@@ -5892,12 +6127,13 @@ result = guard.execute_tool_call(
     handler=lambda args: print("Action executed safely!")
 )`}
 
-{integrationFramework === 'crewai' && `# 1. Install official SDK
-pip install cck-python-sdk
+{integrationFramework === 'crewai' && `# 1. Install local workspace SDK
+pip install -e ./packages/cck-python-sdk
 
-from cck_sdk import CCKClient, cck_protect
+import os
+from cck_sdk import CCKClient, AgentAction, AgentIdentity, cck_protect
 
-cck = CCKClient(api_key="${agentCredentials.api_key}")
+cck = CCKClient(base_url=os.getenv("CCK_BASE_URL", "${liveOrigin}"), api_key="${agentCredentials.api_key}")
 
 @cck_protect(cck, lambda order_id: AgentAction(
     agent=AgentIdentity(agent_id="${registeredAgent.agent_id}", name="${registeredAgent.name}"),
@@ -5908,9 +6144,12 @@ cck = CCKClient(api_key="${agentCredentials.api_key}")
 def run_crew_tool(order_id: str):
     return f"Shipped order {order_id}"`}
 
-{integrationFramework === 'mcp' && `// Connect via JSON-RPC MCP Server endpoint:
-POST /api/v1/mcp
-Headers: { "Authorization": "Bearer ${agentCredentials.api_key}" }
+{integrationFramework === 'mcp' && `// Connect via Streamable HTTP MCP endpoint (${liveOrigin}/mcp):
+POST /mcp
+Headers: {
+  "Authorization": "Bearer ${agentCredentials.api_key}",
+  "MCP-Protocol-Version": "2025-03-26"
+}
 
 Payload:
 {
@@ -5926,10 +6165,8 @@ Payload:
   }
 }`}
 
-{integrationFramework === 'custom_http' && `// 1. Install TypeScript SDK
-npm install @cck/sdk
-
-import { CCKClient, withCCKGuard } from '@cck/sdk';
+{integrationFramework === 'custom_http' && `// 1. Local workspace TypeScript SDK (packages/cck-ts-sdk/dist/index.js)
+import { CCKClient, withCCKGuard } from './packages/cck-ts-sdk/dist/index.js';
 
 const cck = new CCKClient({
   baseUrl: '${liveOrigin}',
@@ -5958,7 +6195,7 @@ await withCCKGuard(
                 <div className="flex justify-between items-center pt-2">
                   <button
                     onClick={() => setOnboardingStep(2)}
-                    className="px-3 py-2 rounded-xl text-slate-400 hover:text-slate-200 text-xs"
+                    className={`px-3 py-2 rounded-xl text-xs ${textMuted} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`}
                   >
                     &larr; Back
                   </button>
@@ -5975,20 +6212,34 @@ await withCCKGuard(
             {/* Step 4: Live Authenticated Verification */}
             {onboardingStep === 4 && registeredAgent && agentCredentials && (
               <div className="space-y-4 text-xs">
-                <div className="p-4 rounded-xl border border-slate-700 bg-slate-900/60 space-y-3">
+                <div
+                  className={`p-4 rounded-xl border space-y-3 ${
+                    isDark ? 'border-slate-700 bg-slate-900/60' : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
                   <div className="flex items-center justify-between">
                     <div>
-                      <h4 className="font-bold text-sm text-slate-200">{registeredAgent.name}</h4>
-                      <p className="font-mono text-[11px] text-slate-400">Agent ID: {registeredAgent.agent_id}</p>
+                      <h4 className={`font-bold text-sm ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{registeredAgent.name}</h4>
+                      <p className={`font-mono text-[11px] ${textMuted}`}>Agent ID: {registeredAgent.agent_id}</p>
                     </div>
-                    <span className={`px-2.5 py-1 rounded text-xs font-mono font-bold ${registeredAgent.status === 'CONNECTED' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'}`}>
+                    <span
+                      className={`px-2.5 py-1 rounded text-xs font-mono font-bold border ${
+                        registeredAgent.status === 'CONNECTED'
+                          ? isDark
+                            ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : isDark
+                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
                       {registeredAgent.status}
                     </span>
                   </div>
 
-                  <div className="text-slate-300 text-[11px] leading-relaxed">
+                  <div className={`text-[11px] leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                     {registeredAgent.status === 'CONNECTED' ? (
-                      <div className="flex items-center space-x-2 text-emerald-400 font-semibold">
+                      <div className="flex items-center space-x-2 text-emerald-500 font-semibold">
                         <CheckCircle2 className="w-5 h-5 shrink-0" />
                         <span>Authenticated connection verified! Real-time heartbeat active.</span>
                       </div>
@@ -6010,7 +6261,7 @@ await withCCKGuard(
                 <div className="flex justify-between items-center pt-2">
                   <button
                     onClick={() => setOnboardingStep(3)}
-                    className="px-3 py-2 rounded-xl text-slate-400 hover:text-slate-200 text-xs"
+                    className={`px-3 py-2 rounded-xl text-xs ${textMuted} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`}
                   >
                     &larr; Back
                   </button>
@@ -6050,17 +6301,17 @@ await withCCKGuard(
       {showAuthModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
           <div className={`w-full max-w-sm rounded-2xl border p-6 space-y-4 ${bgCard}`}>
-            <div className="flex items-center justify-between pb-2 border-b border-slate-700">
+            <div className={`flex items-center justify-between pb-2 border-b ${borderSubtle}`}>
               <div className="flex items-center space-x-2">
-                <Users className="w-5 h-5 text-cyan-400" />
-                <h3 className="font-bold text-base text-slate-100">
+                <Users className="w-5 h-5 text-cyan-500" />
+                <h3 className={`font-bold text-base ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
                   {isAuthenticated ? 'Account & Workspace Profile' : 'Developer Sign-In'}
                 </h3>
               </div>
               <button
                 onClick={() => setShowAuthModal(false)}
                 aria-label="Close modal"
-                className="text-slate-400 hover:text-white"
+                className={`${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -6069,29 +6320,39 @@ await withCCKGuard(
             {/* Profile View if signed in */}
             {isAuthenticated && currentUser.userId ? (
               <div className="space-y-4 text-xs">
-                <div className="p-4 rounded-xl border border-slate-700 bg-slate-900/60 space-y-2">
+                <div
+                  className={`p-4 rounded-xl border space-y-2 ${
+                    isDark ? 'border-slate-700 bg-slate-900/60' : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
                   <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-full bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center font-bold text-cyan-300 text-sm">
+                    <div
+                      className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm border ${
+                        isDark
+                          ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
+                          : 'bg-cyan-50 border-cyan-300 text-cyan-700'
+                      }`}
+                    >
                       {(currentUser.displayName || 'U').charAt(0).toUpperCase()}
                     </div>
                     <div>
-                      <div className="font-bold text-slate-200 text-sm">{currentUser.displayName}</div>
-                      <div className="font-mono text-[11px] text-slate-400">{currentUser.username}</div>
+                      <div className={`font-bold text-sm ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{currentUser.displayName}</div>
+                      <div className={`font-mono text-[11px] ${textMuted}`}>{currentUser.username}</div>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-800 space-y-1 font-mono text-[11px]">
-                    <div className="flex justify-between text-slate-400">
+                  <div className={`pt-2 border-t space-y-1 font-mono text-[11px] ${borderSubtle}`}>
+                    <div className={`flex justify-between ${textMuted}`}>
                       <span>Tenant ID:</span>
-                      <span className="text-slate-200 font-semibold">{currentUser.tenantId}</span>
+                      <span className={`font-semibold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{currentUser.tenantId}</span>
                     </div>
-                    <div className="flex justify-between text-slate-400">
+                    <div className={`flex justify-between ${textMuted}`}>
                       <span>Role:</span>
-                      <span className="text-cyan-400 font-semibold">{currentUser.role.toUpperCase()}</span>
+                      <span className="text-cyan-500 font-semibold">{currentUser.role.toUpperCase()}</span>
                     </div>
-                    <div className="flex justify-between text-slate-400">
+                    <div className={`flex justify-between ${textMuted}`}>
                       <span>Auth Provider:</span>
-                      <span className="text-emerald-400 font-semibold uppercase">{currentUser.authProvider || 'password'}</span>
+                      <span className="text-emerald-500 font-semibold uppercase">{currentUser.authProvider || 'password'}</span>
                     </div>
                   </div>
                 </div>
@@ -6111,7 +6372,11 @@ await withCCKGuard(
                 <button
                   type="button"
                   onClick={handleSignOutUser}
-                  className="w-full py-2.5 rounded-xl border border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/50 text-rose-300 font-semibold text-xs flex items-center justify-center space-x-2 transition-colors"
+                  className={`w-full py-2.5 rounded-xl border font-semibold text-xs flex items-center justify-center space-x-2 transition-colors ${
+                    isDark
+                      ? 'border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/50 text-rose-300'
+                      : 'border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700'
+                  }`}
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>
@@ -6119,7 +6384,7 @@ await withCCKGuard(
               </div>
             ) : (
               <div className="space-y-4 text-xs">
-                <p className="text-slate-400 text-[11px] leading-relaxed">
+                <p className={`text-[11px] leading-relaxed ${textMuted}`}>
                   Sign in with your Google account via Firebase Authentication to manage workspaces, projects, and connect agents with persistent data.
                 </p>
 
@@ -6128,7 +6393,11 @@ await withCCKGuard(
                   type="button"
                   disabled={authLoading}
                   onClick={handleGoogleSignIn}
-                  className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100 font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-md transition-colors disabled:opacity-50"
+                  className={`w-full py-2.5 px-4 rounded-xl border font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-md transition-colors disabled:opacity-50 ${
+                    isDark
+                      ? 'border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100'
+                      : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-900'
+                  }`}
                 >
                   <svg className="w-4 h-4" viewBox="0 0 24 24">
                     <path
@@ -6152,30 +6421,34 @@ await withCCKGuard(
                 </button>
 
                 <div className="relative my-3">
-                  <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-800" /></div>
-                  <div className="relative flex justify-center text-[10px] uppercase font-mono"><span className="bg-slate-900 px-2 text-slate-500">Or use developer credentials</span></div>
+                  <div className="absolute inset-0 flex items-center"><div className={`w-full border-t ${borderSubtle}`} /></div>
+                  <div className="relative flex justify-center text-[10px] uppercase font-mono">
+                    <span className={`px-2 ${isDark ? 'bg-slate-900 text-slate-500' : 'bg-white text-slate-500'}`}>
+                      Or use developer credentials
+                    </span>
+                  </div>
                 </div>
 
                 <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
                   <div>
-                    <label className="block font-medium mb-1 font-sans text-slate-300">Username</label>
+                    <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Username</label>
                     <input
                       type="text"
                       required
                       value={authForm.username}
                       onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
-                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300'}`}
+                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
                     />
                   </div>
 
                   <div>
-                    <label className="block font-medium mb-1 font-sans text-slate-300">Password</label>
+                    <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Password</label>
                     <input
                       type="password"
                       required
                       value={authForm.password}
                       onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300'}`}
+                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
                     />
                   </div>
 
@@ -6196,19 +6469,19 @@ await withCCKGuard(
       {confirmRevokeKeyId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fadeIn">
           <div className={`w-full max-w-md rounded-xl ${bgCard} border ${borderSubtle} p-6 space-y-4 shadow-2xl`}>
-            <div className="flex items-center gap-3 text-rose-400">
+            <div className="flex items-center gap-3 text-rose-500">
               <Key className="w-6 h-6" />
-              <h3 className="font-bold text-lg text-white">Revoke Agent API Key</h3>
+              <h3 className={`font-bold text-lg ${isDark ? 'text-white' : 'text-slate-900'}`}>Revoke Agent API Key</h3>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Are you sure you want to revoke API key <span className="font-mono font-bold text-rose-300">{confirmRevokeKeyId}</span>?
-              Any agent or service using this credential will immediately receive 403 Forbidden responses.
+            <p className={`text-sm leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+              Are you sure you want to revoke API key <span className="font-mono font-bold text-rose-500">{confirmRevokeKeyId}</span>?
+              Any agent or service using this credential will immediately receive 401/403 Unauthorized responses.
             </p>
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setConfirmRevokeKeyId(null)}
-                className={`px-4 py-2 rounded-lg border ${borderSubtle} text-slate-300 hover:text-white transition-colors`}
+                className={`px-4 py-2 rounded-lg border ${borderSubtle} ${isDark ? 'text-slate-300 hover:text-white' : 'text-slate-700 hover:text-slate-900'} transition-colors`}
               >
                 Cancel
               </button>
@@ -6229,19 +6502,19 @@ await withCCKGuard(
       {confirmDeleteAgentId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fadeIn">
           <div className={`w-full max-w-md rounded-xl ${bgCard} border ${borderSubtle} p-6 space-y-4 shadow-2xl`}>
-            <div className="flex items-center gap-3 text-rose-400">
+            <div className="flex items-center gap-3 text-rose-500">
               <Trash2 className="w-6 h-6" />
-              <h3 className="font-bold text-lg text-white">Permanently Delete Agent</h3>
+              <h3 className={`font-bold text-lg ${isDark ? 'text-white' : 'text-slate-900'}`}>Permanently Delete Agent</h3>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Are you sure you want to permanently delete agent <span className="font-mono font-bold text-rose-300">{confirmDeleteAgentId}</span>?
+            <p className={`text-sm leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+              Are you sure you want to permanently delete agent <span className="font-mono font-bold text-rose-500">{confirmDeleteAgentId}</span>?
               All associated delegations and runtime budget policies will be purged. (Tip: Use "Disconnect" instead if you only wish to deauthorize active credentials while retaining records.)
             </p>
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setConfirmDeleteAgentId(null)}
-                className={`px-4 py-2 rounded-lg border ${borderSubtle} text-slate-300 hover:text-white transition-colors`}
+                className={`px-4 py-2 rounded-lg border ${borderSubtle} ${isDark ? 'text-slate-300 hover:text-white' : 'text-slate-700 hover:text-slate-900'} transition-colors`}
               >
                 Cancel
               </button>
@@ -6293,7 +6566,9 @@ await withCCKGuard(
             <span>•</span>
             <span>Multi-Tenant Ready</span>
             <span>•</span>
-            <span className="text-emerald-400 font-semibold">Firebase Firestore Persistent</span>
+            <span className="text-emerald-400 font-semibold">
+              {systemStatus?.database ? `${systemStatus.database} Persistent` : 'Control Plane Persistent'}
+            </span>
           </div>
         </div>
       </footer>

@@ -149,24 +149,24 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Verified Receipts</div>
-          <div className="text-2xl font-bold mt-1 text-emerald-400">{receipts.length}</div>
-          <div className="text-xs text-muted-foreground mt-1">Cryptographically hashed</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Verified Receipts</div>
+          <div className="text-2xl font-bold mt-1 text-emerald-500">{receipts.length}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Cryptographically hashed</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Average Pass Rate</div>
-          <div className="text-2xl font-bold mt-1 text-zinc-100">{avgPassRate}%</div>
-          <div className="text-xs text-muted-foreground mt-1">Sandboxed verification</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Average Pass Rate</div>
+          <div className={`text-2xl font-bold mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{avgPassRate}%</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Sandboxed verification</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Average P95 Latency</div>
-          <div className="text-2xl font-bold mt-1 text-indigo-400">{avgP95Latency} ms</div>
-          <div className="text-xs text-muted-foreground mt-1">Deterministic execution</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Average P95 Latency</div>
+          <div className="text-2xl font-bold mt-1 text-indigo-500">{avgP95Latency} ms</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Deterministic execution</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Proof Tamper Protection</div>
-          <div className="text-2xl font-bold mt-1 text-cyan-400">HMAC-SHA256</div>
-          <div className="text-xs text-muted-foreground mt-1">Non-repudiable audit key</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Proof Tamper Protection</div>
+          <div className="text-2xl font-bold mt-1 text-cyan-500">HMAC-SHA256</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Non-repudiable audit key</div>
         </div>
       </div>
 
@@ -176,7 +176,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
         <div className={`lg:col-span-2 rounded-xl border ${borderSubtle} ${bgCard} overflow-hidden`}>
           <div className={`p-4 border-b ${borderSubtle} flex items-center justify-between gap-4`}>
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
+              <Search className={`w-4 h-4 absolute left-3 top-2.5 ${textMuted}`} />
               <input
                 type="text"
                 placeholder="Search capability evidence by receipt ID, agent, or task..."
@@ -185,12 +185,12 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                 className={`w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border ${borderSubtle} ${bgSubtle} focus:outline-none focus:ring-1 focus:ring-emerald-500`}
               />
             </div>
-            <span className="text-xs text-muted-foreground whitespace-nowrap">{filtered.length} records</span>
+            <span className={`text-xs ${textMuted} whitespace-nowrap`}>{filtered.length} records</span>
           </div>
 
-          <div className="divide-y divide-zinc-800 max-h-[580px] overflow-y-auto">
+          <div className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-200'} max-h-[580px] overflow-y-auto`}>
             {filtered.length === 0 ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">No capability evidence receipts found.</div>
+              <div className={`p-8 text-center text-sm ${textMuted}`}>No capability evidence receipts found.</div>
             ) : (
               filtered.map((r) => {
                 const isSelected = selectedReceipt?.evidence_receipt_id === r.evidence_receipt_id;
@@ -205,33 +205,33 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-emerald-400">{r.evidence_receipt_id}</span>
-                        <span className="text-xs text-muted-foreground">({r.task_name})</span>
+                        <span className="font-mono text-xs font-bold text-emerald-500">{r.evidence_receipt_id}</span>
+                        <span className={`text-xs ${textMuted}`}>({r.task_name})</span>
                       </div>
-                      <span className="flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                      <span className="flex items-center gap-1 text-xs font-semibold text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
                         <CheckCircle2 className="w-3.5 h-3.5" /> {(Number(r.results?.success_rate ?? 0) * 100).toFixed(0)}% Passed
                       </span>
                     </div>
 
-                    <div className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>Agent: <strong className="text-zinc-200">{r.agent_id} ({r.agent_version})</strong></span>
-                      <span>Model: <strong className="text-zinc-300">{r.model_id}</strong></span>
-                      <span>Tests: <strong className="text-emerald-400">{r.results?.total_tests ?? 0}</strong></span>
+                    <div className={`mt-2 flex items-center gap-3 text-xs ${textMuted}`}>
+                      <span>Agent: <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{r.agent_id} ({r.agent_version})</strong></span>
+                      <span>Model: <strong className={isDark ? 'text-slate-300' : 'text-slate-700'}>{r.model_id}</strong></span>
+                      <span>Tests: <strong className="text-emerald-500">{r.results?.total_tests ?? 0}</strong></span>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
                       {(r.skills_used || []).map((skill) => (
-                        <span key={skill} className="px-2 py-0.5 rounded text-[11px] font-mono bg-zinc-800 text-zinc-300">
+                        <span key={skill} className={`px-2 py-0.5 rounded text-[11px] font-mono border ${borderSubtle} ${bgSubtle}`}>
                           {skill}
                         </span>
                       ))}
                     </div>
 
-                    <div className="mt-3 pt-2 border-t border-zinc-800/60 flex items-center justify-between text-xs">
-                      <span className="font-mono text-[11px] text-zinc-500 truncate max-w-[280px]">
+                    <div className={`mt-3 pt-2 border-t ${borderSubtle} flex items-center justify-between text-xs`}>
+                      <span className={`font-mono text-[11px] ${textMuted} truncate max-w-[280px]`}>
                         Tamper Hash: {r.tamper_hash ? `${r.tamper_hash.slice(0, 20)}...` : 'n/a'}
                       </span>
-                      <span className="text-zinc-400">{r.issued_at ? new Date(r.issued_at).toLocaleString() : 'n/a'}</span>
+                      <span className={textMuted}>{r.issued_at ? new Date(r.issued_at).toLocaleString() : 'n/a'}</span>
                     </div>
                   </div>
                 );
@@ -250,56 +250,56 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
           </div>
 
           {!selectedReceipt ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">
+            <div className={`py-12 text-center text-sm ${textMuted}`}>
               Select a Capability Evidence Receipt to inspect test results, sandbox isolation parameters, and verifiable HMAC signatures.
             </div>
           ) : (
             <div className="space-y-4 text-xs">
-              <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-2">
+              <div className={`p-3.5 rounded-lg border ${borderSubtle} ${bgSubtle} space-y-2`}>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Receipt ID:</span>
-                  <span className="font-mono font-bold text-emerald-400">{selectedReceipt.evidence_receipt_id}</span>
+                  <span className={textMuted}>Receipt ID:</span>
+                  <span className="font-mono font-bold text-emerald-500">{selectedReceipt.evidence_receipt_id}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Evaluation Task:</span>
-                  <span className="font-medium text-zinc-200">{selectedReceipt.task_name}</span>
+                  <span className={textMuted}>Evaluation Task:</span>
+                  <span className="font-medium">{selectedReceipt.task_name}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Agent & Version:</span>
+                  <span className={textMuted}>Agent & Version:</span>
                   <span className="font-mono">{selectedReceipt.agent_id} ({selectedReceipt.agent_version})</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Foundation Model:</span>
-                  <span className="font-semibold text-zinc-300">{selectedReceipt.model_id}</span>
+                  <span className={textMuted}>Foundation Model:</span>
+                  <span className="font-semibold">{selectedReceipt.model_id}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Evaluated At:</span>
+                  <span className={textMuted}>Evaluated At:</span>
                   <span>{new Date(selectedReceipt.issued_at).toLocaleString()}</span>
                 </div>
               </div>
 
               {/* Performance Metrics */}
               <div>
-                <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">Metrics Summary</div>
+                <div className={`text-xs font-semibold ${textMuted} uppercase mb-2`}>Metrics Summary</div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800">
-                    <div className="text-muted-foreground text-[11px]">Pass Rate</div>
-                    <div className="text-emerald-400 font-bold text-sm mt-0.5">
+                  <div className={`p-2.5 rounded border ${borderSubtle} ${bgSubtle}`}>
+                    <div className={`${textMuted} text-[11px]`}>Pass Rate</div>
+                    <div className="text-emerald-500 font-bold text-sm mt-0.5">
                       {(selectedReceipt.results.success_rate * 100).toFixed(1)}%
                     </div>
                   </div>
-                  <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800">
-                    <div className="text-muted-foreground text-[11px]">Tests Passed</div>
+                  <div className={`p-2.5 rounded border ${borderSubtle} ${bgSubtle}`}>
+                    <div className={`${textMuted} text-[11px]`}>Tests Passed</div>
                     <div className="font-bold text-sm mt-0.5">
                       {selectedReceipt.results.passed} / {selectedReceipt.results.total_tests}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800">
-                    <div className="text-muted-foreground text-[11px]">P95 Latency</div>
+                  <div className={`p-2.5 rounded border ${borderSubtle} ${bgSubtle}`}>
+                    <div className={`${textMuted} text-[11px]`}>P95 Latency</div>
                     <div className="font-bold text-sm mt-0.5">{selectedReceipt.results.latency_p95_ms} ms</div>
                   </div>
-                  <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800">
-                    <div className="text-muted-foreground text-[11px]">Eval Cost</div>
+                  <div className={`p-2.5 rounded border ${borderSubtle} ${bgSubtle}`}>
+                    <div className={`${textMuted} text-[11px]`}>Eval Cost</div>
                     <div className="font-bold text-sm mt-0.5">${selectedReceipt.results.total_cost_usd}</div>
                   </div>
                 </div>
@@ -307,15 +307,15 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
 
               {/* Sandbox Isolation Profile */}
               <div>
-                <div className="text-xs font-semibold text-muted-foreground uppercase mb-1">Sandbox Profile</div>
-                <div className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-1 text-zinc-400">
+                <div className={`text-xs font-semibold ${textMuted} uppercase mb-1`}>Sandbox Profile</div>
+                <div className={`p-3 rounded border ${borderSubtle} ${bgSubtle} space-y-1 ${textMuted}`}>
                   <div className="flex justify-between">
                     <span>Isolated Sandbox:</span>
-                    <strong className="text-emerald-400">ENFORCED</strong>
+                    <strong className="text-emerald-500">ENFORCED</strong>
                   </div>
                   <div className="flex justify-between">
                     <span>Mock External Targets:</span>
-                    <strong className="text-emerald-400">ZERO MUTATIONS DISPATCHED</strong>
+                    <strong className="text-emerald-500">ZERO MUTATIONS DISPATCHED</strong>
                   </div>
                   <div className="flex justify-between">
                     <span>Runtime Engine:</span>
@@ -326,8 +326,8 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
 
               {/* Tamper Hash Box */}
               <div>
-                <div className="text-xs font-semibold text-muted-foreground uppercase mb-1">HMAC SHA-256 Tamper Hash</div>
-                <div className="p-2.5 rounded bg-zinc-950 font-mono text-[11px] text-zinc-400 break-all border border-zinc-800">
+                <div className={`text-xs font-semibold ${textMuted} uppercase mb-1`}>HMAC SHA-256 Tamper Hash</div>
+                <div className={`p-2.5 rounded font-mono text-[11px] ${textMuted} break-all border ${borderSubtle} ${bgSubtle}`}>
                   {selectedReceipt.tamper_hash}
                 </div>
               </div>
@@ -342,13 +342,13 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
           <div className={`w-full max-w-lg rounded-xl border ${borderSubtle} ${bgCard} p-6 space-y-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold">Run Controlled Capability Evaluation</h3>
-              <button onClick={() => setShowEvalModal(false)} className="text-muted-foreground hover:text-white">
+              <button onClick={() => setShowEvalModal(false)} className={`${textMuted} hover:opacity-80`}>
                 ✕
               </button>
             </div>
             <form onSubmit={handleRunEvaluation} className="space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Target Agent ID</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Target Agent ID</label>
                 <input
                   type="text"
                   required
@@ -358,7 +358,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Evaluation Task Name</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Evaluation Task Name</label>
                 <input
                   type="text"
                   required
@@ -368,7 +368,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Model ID</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Model ID</label>
                 <select
                   value={evalForm.model_id}
                   onChange={(e) => setEvalForm({ ...evalForm, model_id: e.target.value })}
@@ -381,7 +381,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Skills Used (comma-separated)</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Skills Used (comma-separated)</label>
                 <input
                   type="text"
                   required
@@ -391,7 +391,7 @@ export const CapabilityEvidenceView: React.FC<CapabilityEvidenceViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Number of Sandbox Test Cases</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Number of Sandbox Test Cases</label>
                 <input
                   type="number"
                   min={10}

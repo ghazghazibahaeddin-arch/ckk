@@ -198,19 +198,20 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     assert.ok(redacted.includes('***REDACTED***'));
   });
 
-  test('2. Schema migrations (001 & 002) are idempotent and detect checksum tampering', async () => {
+  test('2. Schema migrations (001, 002 & 003) are idempotent and detect checksum tampering', async () => {
     const exec = await createPGliteExecutor();
     try {
       const store = new PostgresStorageStore(exec);
       const firstRun = await store.runMigrations();
-      assert.equal(firstRun.length, 2);
+      assert.equal(firstRun.length, 3);
       assert.equal(firstRun[0].version, 1);
       assert.equal(firstRun[1].version, 2);
-      assert.equal(await store.getCurrentSchemaVersion(), 2);
+      assert.equal(firstRun[2].version, 3);
+      assert.equal(await store.getCurrentSchemaVersion(), 3);
 
       // Re-running migrations is cleanly idempotent
       const secondRun = await store.runMigrations();
-      assert.equal(secondRun.length, 2);
+      assert.equal(secondRun.length, 3);
 
       // Tampering checksum must fail closed
       await exec.query("UPDATE cck_schema_migrations SET checksum = 'tampered' WHERE version = 1");
@@ -735,7 +736,7 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
 
       const sysStatus = await (await fetch(`${instB.baseUrl}/api/v1/system/status`, { headers: authHdrsB })).json();
       assert.equal(sysStatus.database, 'Supabase PostgreSQL');
-      assert.equal(sysStatus.schema_version, 2);
+      assert.equal(sysStatus.schema_version, 3);
       assert.equal(sysStatus.audit_chain_verified, true);
 
       // Existing Project, Fact, Evidence, Approval Resolution survived restart

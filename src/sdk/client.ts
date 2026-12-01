@@ -23,6 +23,7 @@ export interface AgentAction {
   session_id: string;
   capability: string;
   target: string;
+  command?: string;
   entity_id?: string;
   tool_id?: string;
   delegation_id?: string;
@@ -299,5 +300,23 @@ export class CCKClient {
 
   async listAudits(limit: number = 50, offset: number = 0): Promise<unknown[]> {
     return this.request<unknown[]>(`/api/v1/audits?limit=${limit}&offset=${offset}`);
+  }
+
+  async listPendingApprovals(): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>('/api/v1/approvals');
+  }
+
+  async resolveApproval(
+    approvalId: string,
+    params: { approved: boolean; reviewer?: string; notes?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  async listFacts(): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>('/api/v1/facts');
   }
 }

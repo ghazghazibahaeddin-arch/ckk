@@ -44,6 +44,7 @@ class AgentAction:
     delegation_id: Optional[str] = None
     trace_id: Optional[str] = None
     tenant_id: Optional[str] = None
+    command: Optional[str] = None
 
 
 @dataclass
@@ -68,6 +69,10 @@ class ExecutionVerdict:
     evaluated_at: Optional[str] = None
     shadow_mode: bool = False
     receipt_id: Optional[str] = None
+
+    @property
+    def is_allowed(self) -> bool:
+        return self.decision == VerdictDecision.ALLOW
 
 
 @dataclass

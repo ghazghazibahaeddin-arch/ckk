@@ -270,6 +270,14 @@ import {
 import {
   recordAdoptionEvent,
 } from './src/intelligence/adoption_analytics.ts';
+import {
+  buildOpenApiSpec,
+  renderApiDocsHtml,
+} from './src/api_docs.ts';
+import {
+  isGeminiKeyConfigured,
+  runRealGeminiAgentValidationSuite,
+} from './src/agent_validation/gemini_agent_runner.ts';
 
 function resolveCliPort(): number | null {
   const idx = process.argv.indexOf('--port');
@@ -283,6 +291,7 @@ function resolveCliPort(): number | null {
 export const app = express();
 const PORT = resolveCliPort() || Number(process.env.PORT) || 3000;
 let activeHttpServer: http.Server | null = null;
+const usingEphemeralSigningSecret = !process.env.CCK_SIGNING_SECRET;
 const CCK_SIGNING_SECRET = process.env.CCK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
 const isLoopbackAllowed = (flag: unknown): boolean =>
   Boolean(flag) && (process.env.NODE_ENV !== 'production' || process.env.CCK_ALLOW_TEST_LOOPBACK === 'true');
@@ -341,6 +350,76 @@ app.use((_req, res, next) => {
     "base-uri 'self'",
   ].join('; ') + ';';
   res.setHeader('Content-Security-Policy', csp);
+  next();
+});
+
+// Distributed Trace Correlation ID & Security Telemetry Tracker
+export interface SecurityEventEntry {
+  event_id: string;
+  correlation_id: string;
+  event_type:
+    | 'auth_failure'
+    | 'cross_tenant_attempt'
+    | 'api_key_repeated_failure'
+    | 'webhook_auth_failure'
+    | 'db_outage'
+    | 'rate_limit_exceeded'
+    | 'insufficient_scope';
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  path: string;
+  method: string;
+  tenant_id?: string;
+  key_prefix?: string;
+  reason: string;
+  recorded_at: string;
+}
+
+const securityEventsRing: SecurityEventEntry[] = [];
+const failedAuthCounter = new Map<string, { count: number; resetAt: number }>();
+
+function recordSecurityEvent(params: Omit<SecurityEventEntry, 'event_id' | 'recorded_at'>): void {
+  const entry: SecurityEventEntry = {
+    event_id: `sec-${crypto.randomUUID().slice(0, 10)}`,
+    recorded_at: new Date().toISOString(),
+    ...params,
+    reason: String(params.reason || '').replace(/cck_live_[A-Za-z0-9_\-]+/gi, 'cck_live_***REDACTED***').replace(/cck_sess_[A-Za-z0-9_\-]+/gi, 'cck_sess_***REDACTED***'),
+  };
+  securityEventsRing.unshift(entry);
+  if (securityEventsRing.length > 300) {
+    securityEventsRing.length = 300;
+  }
+
+  if (params.event_type === 'auth_failure' || params.event_type === 'webhook_auth_failure') {
+    const bucketKey = `${params.key_prefix || params.path}:${params.event_type}`;
+    const now = Date.now();
+    const prev = failedAuthCounter.get(bucketKey);
+    if (!prev || now > prev.resetAt) {
+      failedAuthCounter.set(bucketKey, { count: 1, resetAt: now + 300_000 });
+    } else {
+      prev.count += 1;
+      if (prev.count === 3) {
+        securityEventsRing.unshift({
+          event_id: `sec-${crypto.randomUUID().slice(0, 10)}`,
+          correlation_id: params.correlation_id,
+          event_type: 'api_key_repeated_failure',
+          severity: 'HIGH',
+          path: params.path,
+          method: params.method,
+          tenant_id: params.tenant_id,
+          key_prefix: params.key_prefix,
+          reason: `Repeated authentication failures (${prev.count} within 5 minutes) on ${params.path}.`,
+          recorded_at: new Date().toISOString(),
+        });
+      }
+    }
+  }
+}
+
+app.use((req, res, next) => {
+  const incoming = typeof req.headers['x-correlation-id'] === 'string' ? req.headers['x-correlation-id'].trim() : '';
+  const correlationId = incoming && incoming.length <= 128 ? incoming : `corr-${crypto.randomUUID()}`;
+  req.correlationId = correlationId;
+  res.setHeader('X-Correlation-Id', correlationId);
   next();
 });
 
@@ -422,6 +501,7 @@ app.use((req, res, next) => {
 // -------------------------------------------------------------
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = process.env.CCK_DATA_FILE ? path.resolve(process.env.CCK_DATA_FILE) : path.join(DATA_DIR, 'cck_storage.json');
+const usingEphemeralHmacSecret = !process.env.CCK_HMAC_SECRET;
 const HMAC_SECRET = process.env.CCK_HMAC_SECRET || crypto.randomBytes(32).toString('hex');
 
 let activeStorageConfig: ResolvedStorageConfig | null = null;
@@ -441,6 +521,17 @@ export interface ProjectRecord {
   created_at: string;
 }
 
+export const ALLOWED_API_KEY_SCOPES = [
+  '*',
+  'gate:evaluate',
+  'mcp:invoke',
+  'evidence:write',
+  'receipts:read',
+  'agent:heartbeat',
+] as const;
+
+export type ApiKeyScope = (typeof ALLOWED_API_KEY_SCOPES)[number];
+
 export interface ApiKeyRecord {
   key_id: string;
   project_id: string;
@@ -449,6 +540,10 @@ export interface ApiKeyRecord {
   key_hash: string;
   created_at: string;
   is_active: boolean;
+  scopes?: string[];
+  last_used_at?: string;
+  rotated_from_key_id?: string;
+  revoked_at?: string;
 }
 
 export interface FactRecord {
@@ -2127,12 +2222,15 @@ export interface AuthenticatedContext {
   agentId?: string;
   projectId?: string;
   sessionId?: string;
+  keyId?: string;
+  keyScopes?: string[];
 }
 
 declare global {
   namespace Express {
     interface Request {
       cckAuth?: AuthenticatedContext;
+      correlationId?: string;
     }
   }
 }
@@ -2342,6 +2440,48 @@ function clearAuthRateLimit(key: string): void {
   authRateBuckets.delete(key);
 }
 
+function normalizeApiKeyScopes(rawScopes: unknown): { ok: true; scopes: string[] } | { ok: false; detail: string } {
+  if (rawScopes === undefined || rawScopes === null) {
+    return { ok: true, scopes: ['*'] };
+  }
+  if (!Array.isArray(rawScopes)) {
+    return { ok: false, detail: 'scopes must be an array of strings.' };
+  }
+  const cleaned = rawScopes.map((s) => String(s || '').trim()).filter(Boolean);
+  if (cleaned.length === 0) {
+    return { ok: true, scopes: ['*'] };
+  }
+  const invalid = cleaned.filter((s) => !(ALLOWED_API_KEY_SCOPES as readonly string[]).includes(s));
+  if (invalid.length > 0) {
+    return {
+      ok: false,
+      detail: `Unsupported API key scope(s): ${invalid.join(', ')}. Allowed scopes: ${ALLOWED_API_KEY_SCOPES.join(', ')}.`,
+    };
+  }
+  return { ok: true, scopes: Array.from(new Set(cleaned)) };
+}
+
+function getEffectiveKeyScopes(key: ApiKeyRecord): string[] {
+  return Array.isArray(key.scopes) && key.scopes.length > 0 ? key.scopes : ['*'];
+}
+
+export function hasApiKeyScope(auth: AuthenticatedContext | undefined, requiredScope: ApiKeyScope | ApiKeyScope[]): boolean {
+  if (!auth || auth.authType !== 'api_key') return true;
+  const keyScopes = Array.isArray(auth.keyScopes) && auth.keyScopes.length > 0 ? auth.keyScopes : ['*'];
+  if (keyScopes.includes('*')) return true;
+  const accepted = Array.isArray(requiredScope) ? requiredScope : [requiredScope];
+  return accepted.some((s) => keyScopes.includes(s));
+}
+
+function touchApiKeyUsage(keyRecord: ApiKeyRecord): void {
+  const nowMs = Date.now();
+  const prevMs = keyRecord.last_used_at ? Date.parse(keyRecord.last_used_at) : 0;
+  keyRecord.last_used_at = new Date(nowMs).toISOString();
+  if (!prevMs || nowMs - prevMs > 5000) {
+    persistDatabase();
+  }
+}
+
 export function resolveAuthContext(req: Request):
   | { ok: true; ctx: AuthenticatedContext }
   | { ok: false; status: number; error: string; detail: string } {
@@ -2361,6 +2501,14 @@ export function resolveAuthContext(req: Request):
   }
 
   if (!headerToken && cookieToken && !verifyCookieCsrf(req)) {
+    recordSecurityEvent({
+      correlation_id: req.correlationId || 'unknown',
+      event_type: 'auth_failure',
+      severity: 'HIGH',
+      path: req.originalUrl.split('?')[0],
+      method: req.method,
+      reason: 'Cookie CSRF verification failed.',
+    });
     return {
       ok: false,
       status: 403,
@@ -2375,12 +2523,29 @@ export function resolveAuthContext(req: Request):
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const session = (dbState.sessions || []).find((s) => s.token_hash === tokenHash);
     if (!session || session.revoked) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'auth_failure',
+        severity: 'MEDIUM',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        reason: 'Invalid or revoked session token presented.',
+      });
       return { ok: false, status: 401, error: 'INVALID_SESSION', detail: 'Session token is invalid or has been signed out.' };
     }
     if (new Date(session.expires_at).getTime() <= Date.now()) {
       return { ok: false, status: 401, error: 'SESSION_EXPIRED', detail: 'Session token has expired.' };
     }
     if (headerTenant && headerTenant !== session.tenant_id) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'cross_tenant_attempt',
+        severity: 'HIGH',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        tenant_id: session.tenant_id,
+        reason: `Cross-tenant x-tenant-id header rejected for session tenant ${session.tenant_id}.`,
+      });
       return { ok: false, status: 403, error: 'FORBIDDEN', detail: 'Cross-tenant header does not match authenticated session tenant.' };
     }
     return {
@@ -2400,10 +2565,29 @@ export function resolveAuthContext(req: Request):
   if (rawToken.startsWith('cck_live_')) {
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const matchedKey = dbState.apiKeys.find((k) => k.key_hash === tokenHash);
+    const maskedPrefix = rawToken.slice(0, 14);
     if (!matchedKey) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'auth_failure',
+        severity: 'MEDIUM',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        key_prefix: maskedPrefix,
+        reason: 'Unrecognized agent API key presented.',
+      });
       return { ok: false, status: 401, error: 'INVALID_CREDENTIALS', detail: 'Provided CCK agent API key is invalid or unrecognized.' };
     }
     if (!matchedKey.is_active) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'auth_failure',
+        severity: 'HIGH',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        key_prefix: matchedKey.key_prefix,
+        reason: `Revoked API key (${matchedKey.key_id}) attempted access.`,
+      });
       return { ok: false, status: 403, error: 'REVOKED', detail: 'CCK agent API key has been revoked.' };
     }
     const matchedAgent =
@@ -2415,8 +2599,19 @@ export function resolveAuthContext(req: Request):
       return { ok: false, status: 401, error: 'ORPHAN_API_KEY', detail: 'API key is not bound to a valid tenant.' };
     }
     if (headerTenant && headerTenant !== keyTenant) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'cross_tenant_attempt',
+        severity: 'HIGH',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        tenant_id: keyTenant,
+        key_prefix: matchedKey.key_prefix,
+        reason: `Cross-tenant x-tenant-id header rejected for key ${matchedKey.key_id}.`,
+      });
       return { ok: false, status: 403, error: 'FORBIDDEN', detail: 'Cross-tenant header does not match API key tenant.' };
     }
+    touchApiKeyUsage(matchedKey);
     return {
       ok: true,
       ctx: {
@@ -2427,6 +2622,8 @@ export function resolveAuthContext(req: Request):
         authType: 'api_key',
         agentId: matchedAgent?.agent_id,
         projectId: matchedKey.project_id,
+        keyId: matchedKey.key_id,
+        keyScopes: getEffectiveKeyScopes(matchedKey),
       },
     };
   }
@@ -2439,7 +2636,7 @@ export function resolveAuthContext(req: Request):
   };
 }
 
-function requireAuth(allowedRoles?: AuthRole[]) {
+function requireAuth(allowedRoles?: AuthRole[], requiredKeyScope?: ApiKeyScope | ApiKeyScope[]) {
   return (req: Request, res: Response, next: express.NextFunction) => {
     const authRes = resolveAuthContext(req);
     if (!authRes.ok) {
@@ -2451,6 +2648,22 @@ function requireAuth(allowedRoles?: AuthRole[]) {
         detail: `Insufficient privileges (${authRes.ctx.role}). Required roles: ${allowedRoles.join(', ')}.`,
       });
     }
+    if (requiredKeyScope && !hasApiKeyScope(authRes.ctx, requiredKeyScope)) {
+      const needed = Array.isArray(requiredKeyScope) ? requiredKeyScope.join(' or ') : requiredKeyScope;
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'insufficient_scope',
+        severity: 'MEDIUM',
+        path: req.originalUrl.split('?')[0],
+        method: req.method,
+        tenant_id: authRes.ctx.tenantId,
+        reason: `API key lacked required scope (${needed}).`,
+      });
+      return res.status(403).json({
+        error: 'INSUFFICIENT_KEY_SCOPE',
+        detail: `API key lacks required scope (${needed}).`,
+      });
+    }
     req.cckAuth = authRes.ctx;
     next();
   };
@@ -2458,9 +2671,27 @@ function requireAuth(allowedRoles?: AuthRole[]) {
 
 function enforceTenantBodyMatch(req: Request, auth: AuthenticatedContext): string | null {
   if (req.body && typeof req.body.tenant_id === 'string' && req.body.tenant_id.trim() && req.body.tenant_id.trim() !== auth.tenantId) {
+    recordSecurityEvent({
+      correlation_id: req.correlationId || 'unknown',
+      event_type: 'cross_tenant_attempt',
+      severity: 'HIGH',
+      path: req.originalUrl.split('?')[0],
+      method: req.method,
+      tenant_id: auth.tenantId,
+      reason: 'Cross-tenant body.tenant_id mismatch rejected.',
+    });
     return 'Requested body tenant_id does not match authenticated tenant.';
   }
   if (req.query && typeof req.query.tenant_id === 'string' && req.query.tenant_id.trim() && req.query.tenant_id.trim() !== auth.tenantId) {
+    recordSecurityEvent({
+      correlation_id: req.correlationId || 'unknown',
+      event_type: 'cross_tenant_attempt',
+      severity: 'HIGH',
+      path: req.originalUrl.split('?')[0],
+      method: req.method,
+      tenant_id: auth.tenantId,
+      reason: 'Cross-tenant query.tenant_id mismatch rejected.',
+    });
     return 'Requested query tenant_id does not match authenticated tenant.';
   }
   return null;
@@ -2547,6 +2778,13 @@ app.get('/api/v1/info', (_req: Request, res: Response) => {
     active_policies_count: dbState.policies.filter((p) => p.is_active && !p.tenant_id).length,
     tamper_evident_chain_enabled: true,
     connected_engine: 'CCK Native Reliability Engine',
+    readiness: {
+      signing_secret_configured: !usingEphemeralSigningSecret,
+      hmac_secret_configured: !usingEphemeralHmacSecret,
+      webhook_secret_configured: Boolean(process.env.CCK_WEBHOOK_SECRET),
+      gemini_configured: isGeminiKeyConfigured(),
+      postgres_configured: Boolean(pgStore),
+    },
   });
 });
 
@@ -2568,6 +2806,13 @@ app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), asyncHandler(async
     pending_approvals_count: dbState.pendingApprovals.filter((a) => a.status === 'PENDING' && a.tenant_id === auth.tenantId).length,
     active_projects_count: dbState.projects.filter((p) => p.tenant_id === auth.tenantId).length,
     total_facts_tracked: dbState.facts.filter((f) => f.tenant_id === auth.tenantId).length,
+    readiness: {
+      signing_secret_configured: !usingEphemeralSigningSecret,
+      hmac_secret_configured: !usingEphemeralHmacSecret,
+      webhook_secret_configured: Boolean(process.env.CCK_WEBHOOK_SECRET),
+      gemini_configured: isGeminiKeyConfigured(),
+      postgres_configured: Boolean(pgStore),
+    },
     timestamp: new Date().toISOString(),
   });
 }));
@@ -2999,13 +3244,17 @@ app.get('/api/v1/projects/:id/keys', requireAuth(ALL_AUTH_ROLES), (req: Request,
   }
   const projKeys = dbState.apiKeys
     .filter((k) => k.project_id === req.params.id)
-    .map(({ key_id, project_id, name, key_prefix, created_at, is_active }) => ({
+    .map(({ key_id, project_id, name, key_prefix, created_at, is_active, scopes, last_used_at, rotated_from_key_id, revoked_at }) => ({
       key_id,
       project_id,
       name,
       key_prefix,
       created_at,
       is_active,
+      scopes: Array.isArray(scopes) && scopes.length > 0 ? scopes : ['*'],
+      last_used_at: last_used_at || null,
+      rotated_from_key_id: rotated_from_key_id || null,
+      revoked_at: revoked_at || null,
     }));
   res.json(projKeys);
 });
@@ -3017,7 +3266,11 @@ app.post('/api/v1/projects/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Reque
   if (proj.tenant_id !== auth.tenantId) {
     return res.status(403).json({ error: 'FORBIDDEN', detail: 'Cross-tenant API key creation prohibited.' });
   }
-  const { name } = req.body || {};
+  const { name, scopes: rawScopes } = req.body || {};
+  const scopeRes = normalizeApiKeyScopes(rawScopes);
+  if (!scopeRes.ok) {
+    return res.status(400).json({ error: 'INVALID_SCOPES', detail: scopeRes.detail });
+  }
   const keyId = `key-${crypto.randomUUID().slice(0, 8)}`;
   const suffix = crypto.randomUUID().replace(/-/g, '');
   const plaintextToken = `cck_live_${req.params.id.slice(0, 6)}_${suffix}`;
@@ -3032,9 +3285,20 @@ app.post('/api/v1/projects/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Reque
     key_hash: keyHash,
     created_at: new Date().toISOString(),
     is_active: true,
+    scopes: scopeRes.scopes,
   };
 
   dbState.apiKeys.unshift(keyRecord);
+  recordAuditEntry(
+    `key-create-${keyId}`,
+    auth.username || auth.userId,
+    'ALLOW',
+    0.1,
+    `API key '${keyRecord.name}' (${keyId}) issued for project ${req.params.id} with scopes [${scopeRes.scopes.join(', ')}].`,
+    'KEY_CREATED',
+    false,
+    auth.tenantId
+  );
   persistDatabase();
 
   res.json({
@@ -3042,9 +3306,92 @@ app.post('/api/v1/projects/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Reque
     project_id: req.params.id,
     name: keyRecord.name,
     key_prefix: keyPrefix,
+    scopes: keyRecord.scopes,
     token: plaintextToken,
     note: 'Save this token now; it will never be displayed again.',
     created_at: keyRecord.created_at,
+  });
+});
+
+app.post('/api/v1/projects/:projId/keys/:keyId/rotate', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const oldKey = dbState.apiKeys.find((k) => k.key_id === req.params.keyId);
+  if (!oldKey) {
+    return res.status(404).json({ error: 'KEY_NOT_FOUND', detail: 'Key not found' });
+  }
+  if (oldKey.project_id !== req.params.projId) {
+    return res.status(403).json({ error: 'FORBIDDEN', detail: 'Key does not belong to specified project.' });
+  }
+  const proj = dbState.projects.find((p) => p.project_id === req.params.projId);
+  if (!proj || proj.tenant_id !== auth.tenantId) {
+    return res.status(403).json({ error: 'FORBIDDEN', detail: 'Cross-tenant key rotation prohibited.' });
+  }
+  if (!oldKey.is_active) {
+    return res.status(409).json({
+      error: 'KEY_ALREADY_REVOKED',
+      detail: 'Cannot rotate an already-revoked API key. Issue a new key instead.',
+    });
+  }
+
+  const rawScopes = req.body?.scopes !== undefined ? req.body.scopes : getEffectiveKeyScopes(oldKey);
+  const scopeRes = normalizeApiKeyScopes(rawScopes);
+  if (!scopeRes.ok) {
+    return res.status(400).json({ error: 'INVALID_SCOPES', detail: scopeRes.detail });
+  }
+
+  const nowIso = new Date().toISOString();
+  oldKey.is_active = false;
+  oldKey.revoked_at = nowIso;
+
+  const newKeyId = `key-${crypto.randomUUID().slice(0, 8)}`;
+  const suffix = crypto.randomUUID().replace(/-/g, '');
+  const plaintextToken = `cck_live_${req.params.projId.slice(0, 6)}_${suffix}`;
+  const keyPrefix = `cck_live_${suffix.slice(0, 4)}...`;
+  const keyHash = crypto.createHash('sha256').update(plaintextToken).digest('hex');
+
+  const newRecord: ApiKeyRecord = {
+    key_id: newKeyId,
+    project_id: req.params.projId,
+    name: req.body?.name ? String(req.body.name) : `${oldKey.name} (Rotated)`,
+    key_prefix: keyPrefix,
+    key_hash: keyHash,
+    created_at: nowIso,
+    is_active: true,
+    scopes: scopeRes.scopes,
+    rotated_from_key_id: oldKey.key_id,
+  };
+  dbState.apiKeys.unshift(newRecord);
+
+  for (const ag of dbState.agents) {
+    if (ag.key_id === oldKey.key_id && ag.tenant_id === auth.tenantId) {
+      ag.key_id = newKeyId;
+    }
+  }
+
+  recordAuditEntry(
+    `key-rotate-${newKeyId}`,
+    auth.username || auth.userId,
+    'ALLOW',
+    0.1,
+    `API key ${oldKey.key_id} rotated to ${newKeyId} (${keyPrefix}) for project ${req.params.projId}. Previous key revoked immediately.`,
+    'KEY_ROTATED',
+    false,
+    auth.tenantId
+  );
+  persistDatabase();
+
+  return res.status(201).json({
+    key_id: newKeyId,
+    rotated_from_key_id: oldKey.key_id,
+    revoked_key_id: oldKey.key_id,
+    project_id: req.params.projId,
+    name: newRecord.name,
+    key_prefix: keyPrefix,
+    scopes: newRecord.scopes,
+    token: plaintextToken,
+    api_key: plaintextToken,
+    note: 'Old key revoked immediately. Save this replacement token now; it will never be displayed again.',
+    created_at: newRecord.created_at,
   });
 });
 
@@ -3063,8 +3410,19 @@ app.delete('/api/v1/projects/:projId/keys/:keyId', requireAuth(SUPERVISOR_ROLES)
   }
 
   key.is_active = false;
+  key.revoked_at = new Date().toISOString();
+  recordAuditEntry(
+    `key-revoke-${key.key_id}`,
+    auth.username || auth.userId,
+    'BLOCK',
+    0.2,
+    `API key '${key.name}' (${key.key_id}) revoked for project ${req.params.projId}.`,
+    'KEY_REVOKED',
+    false,
+    auth.tenantId
+  );
   persistDatabase();
-  return res.json({ status: 'revoked', key_id: req.params.keyId });
+  return res.json({ status: 'revoked', key_id: req.params.keyId, revoked_at: key.revoked_at });
 });
 
 app.post('/api/v1/agents/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
@@ -3076,6 +3434,10 @@ app.post('/api/v1/agents/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Request
   if (agent.tenant_id !== auth.tenantId) {
     return res.status(403).json({ error: 'FORBIDDEN', detail: 'Cross-tenant agent key generation prohibited.' });
   }
+  const scopeRes = normalizeApiKeyScopes(req.body?.scopes);
+  if (!scopeRes.ok) {
+    return res.status(400).json({ error: 'INVALID_SCOPES', detail: scopeRes.detail });
+  }
 
   const keyId = `key-${crypto.randomUUID().slice(0, 8)}`;
   const suffix = crypto.randomUUID().replace(/-/g, '');
@@ -3086,14 +3448,25 @@ app.post('/api/v1/agents/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Request
   const keyRecord: ApiKeyRecord = {
     key_id: keyId,
     project_id: agent.project_id,
-    name: `${agent.name} Live Agent Key`,
+    name: req.body?.name ? String(req.body.name) : `${agent.name} Live Agent Key`,
     key_prefix: keyPrefix,
     key_hash: keyHash,
     created_at: new Date().toISOString(),
     is_active: true,
+    scopes: scopeRes.scopes,
   };
   dbState.apiKeys.unshift(keyRecord);
   agent.key_id = keyId;
+  recordAuditEntry(
+    `key-create-${keyId}`,
+    agent.agent_id,
+    'ALLOW',
+    0.1,
+    `Agent API key '${keyRecord.name}' (${keyId}) issued for ${agent.agent_id} with scopes [${scopeRes.scopes.join(', ')}].`,
+    'KEY_CREATED',
+    false,
+    auth.tenantId
+  );
   persistDatabase();
 
   return res.status(201).json({
@@ -3101,6 +3474,7 @@ app.post('/api/v1/agents/:id/keys', requireAuth(SUPERVISOR_ROLES), (req: Request
     agent_id: agent.agent_id,
     project_id: agent.project_id,
     key_prefix: keyPrefix,
+    scopes: keyRecord.scopes,
     api_key: plaintextToken,
     token: plaintextToken,
     created_at: keyRecord.created_at,
@@ -3157,6 +3531,7 @@ app.post('/api/v1/agents', requireAuth(WRITE_ROLES), (req: Request, res: Respons
     key_hash: keyHash,
     created_at: new Date().toISOString(),
     is_active: true,
+    scopes: ['*'],
   };
   dbState.apiKeys.unshift(keyRecord);
 
@@ -3230,7 +3605,15 @@ app.post('/api/v1/agents/:id/heartbeat', (req: Request, res: Response) => {
   if (matchedKey.project_id !== agent.project_id) {
     return res.status(403).json({ error: 'PROJECT_MISMATCH', detail: 'Key does not belong to agent project.' });
   }
+  const keyScopes = getEffectiveKeyScopes(matchedKey);
+  if (!keyScopes.includes('*') && !keyScopes.includes('agent:heartbeat')) {
+    return res.status(403).json({
+      error: 'INSUFFICIENT_KEY_SCOPE',
+      detail: 'API key lacks required scope (agent:heartbeat).',
+    });
+  }
 
+  touchApiKeyUsage(matchedKey);
   // Heartbeat verified successfully: transition to CONNECTED
   agent.status = 'CONNECTED';
   agent.last_seen_at = new Date().toISOString();
@@ -3259,7 +3642,7 @@ app.post('/api/v1/agents/:id/heartbeat', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/v1/agents/:id/test-gate', requireAuth(WRITE_ROLES), (req: Request, res: Response) => {
+app.post('/api/v1/agents/:id/test-gate', requireAuth(WRITE_ROLES, 'gate:evaluate'), (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   const agent = dbState.agents.find((a) => a.agent_id === req.params.id);
   if (!agent) {
@@ -3500,6 +3883,68 @@ function syncFactToDependencyGraph(tenantId: string, entityId: string, fieldName
   });
   return factNode;
 }
+
+app.get('/api/v1/entities', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const mismatch = enforceTenantBodyMatch(req, auth);
+  if (mismatch) return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
+
+  const entityMap = new Map<
+    string,
+    {
+      entity_id: string;
+      facts_count: number;
+      evidence_count: number;
+      dependencies_count: number;
+      invalidated_fields_count: number;
+      fields: string[];
+      last_observed_at: string | null;
+    }
+  >();
+
+  const ensureEntry = (id: string) => {
+    let item = entityMap.get(id);
+    if (!item) {
+      item = {
+        entity_id: id,
+        facts_count: 0,
+        evidence_count: 0,
+        dependencies_count: 0,
+        invalidated_fields_count: 0,
+        fields: [],
+        last_observed_at: null,
+      };
+      entityMap.set(id, item);
+    }
+    return item;
+  };
+
+  for (const f of dbState.facts) {
+    if (f.tenant_id !== auth.tenantId) continue;
+    const item = ensureEntry(f.entity_id);
+    item.facts_count += 1;
+    if (!item.fields.includes(f.field_name)) item.fields.push(f.field_name);
+    if (f.state !== 'VALID') item.invalidated_fields_count += 1;
+    if (!item.last_observed_at || f.observed_at > item.last_observed_at) {
+      item.last_observed_at = f.observed_at;
+    }
+  }
+  for (const ev of dbState.evidenceList) {
+    if (ev.tenant_id !== auth.tenantId) continue;
+    const item = ensureEntry(ev.entity_id);
+    item.evidence_count += 1;
+    if (!item.last_observed_at || ev.observed_at > item.last_observed_at) {
+      item.last_observed_at = ev.observed_at;
+    }
+  }
+  for (const dep of dbState.dependencies) {
+    if (dep.tenant_id !== auth.tenantId) continue;
+    const item = ensureEntry(dep.required_fact_entity);
+    item.dependencies_count += 1;
+  }
+
+  res.json(Array.from(entityMap.values()));
+});
 
 app.get('/api/v1/facts', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
   const auth = req.cckAuth!;
@@ -4264,6 +4709,39 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
   const cookieToken = extractSessionCookie(req);
   const hasAuthToken = Boolean((authHeader.startsWith('Bearer ') && authHeader.slice(7).trim()) || apiKeyHeader.trim() || cookieToken);
 
+  const srcKey = String(source || req.headers['user-agent'] || 'external_webhook');
+
+  // Fail closed early if neither auth token nor signature header is provided
+  if (!hasAuthToken && !signatureHeader) {
+    return res.status(401).json({
+      error: 'UNAUTHORIZED',
+      detail: 'Webhook ingestion requires a valid Bearer session/API key or signed X-CCK-Signature HMAC.',
+    });
+  }
+
+  // Webhook Timestamp Replay Protection (fail fast before signature verification / payload parsing)
+  const timestampHeader = (req.headers['x-cck-timestamp'] || req.headers['x-timestamp']) as string;
+  if (timestampHeader) {
+    const reqTimestamp = parseInt(timestampHeader, 10);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (isNaN(reqTimestamp) || Math.abs(nowSec - reqTimestamp) > 300) {
+      const dlq = createFailedChangeEvent({
+        tenantId: 'unauthenticated',
+        sourceId: srcKey,
+        rawPayload: (req.body as Record<string, unknown>) || {},
+        errorCode: 'EXPIRED_TIMESTAMP',
+        errorMessage: 'Webhook timestamp exceeds 300-second freshness window.',
+      });
+      dbState.failedChangeEvents.unshift(dlq);
+      persistDatabase();
+      return res.status(401).json({
+        error: 'EXPIRED_TIMESTAMP',
+        detail: 'Webhook timestamp exceeds 300-second freshness window.',
+        dead_letter_id: dlq.dead_letter_id,
+      });
+    }
+  }
+
   let tenantId = '';
   let hmacVerified = false;
 
@@ -4271,6 +4749,12 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
     const authRes = resolveAuthContext(req);
     if (!authRes.ok) {
       return res.status(authRes.status).json({ error: authRes.error, detail: authRes.detail });
+    }
+    if (!hasApiKeyScope(authRes.ctx, 'evidence:write')) {
+      return res.status(403).json({
+        error: 'INSUFFICIENT_KEY_SCOPE',
+        detail: 'API key lacks required scope (evidence:write).',
+      });
     }
     const mismatch = enforceTenantBodyMatch(req, authRes.ctx);
     if (mismatch) {
@@ -4280,22 +4764,53 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
   }
 
   if (signatureHeader) {
-    const configuredSecret = process.env.CCK_WEBHOOK_SECRET || '';
-    if (process.env.NODE_ENV === 'production' && !configuredSecret && !hasAuthToken) {
-      return res.status(503).json({
-        error: 'WEBHOOK_SECRET_NOT_CONFIGURED',
-        detail: 'Server CCK_WEBHOOK_SECRET must be configured in production for HMAC webhook ingestion.',
+    const configuredSecret = (process.env.CCK_WEBHOOK_SECRET || '').trim();
+    if (!configuredSecret) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'webhook_auth_failure',
+        severity: 'HIGH',
+        path: '/api/v1/webhooks/ingest',
+        method: 'POST',
+        reason: 'HMAC webhook request rejected because CCK_WEBHOOK_SECRET is not configured.',
+      });
+      if (process.env.NODE_ENV === 'production' && !hasAuthToken) {
+        return res.status(503).json({
+          error: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+          detail: 'Server CCK_WEBHOOK_SECRET must be configured in production for HMAC webhook ingestion.',
+        });
+      }
+      const dlq = createFailedChangeEvent({
+        tenantId: tenantId || 'unauthenticated',
+        sourceId: String(source || 'external_webhook'),
+        rawPayload: (req.body as Record<string, unknown>) || {},
+        errorCode: 'INVALID_SIGNATURE',
+        errorMessage: 'CCK_WEBHOOK_SECRET is not configured; fail-closed HMAC verification rejected payload.',
+      });
+      dbState.failedChangeEvents.unshift(dlq);
+      persistDatabase();
+      return res.status(401).json({
+        error: 'INVALID_SIGNATURE',
+        detail: 'CCK_WEBHOOK_SECRET is not configured; HMAC webhook ingestion fails closed without fallback defaults.',
+        dead_letter_id: dlq.dead_letter_id,
       });
     }
     const rawStr = JSON.stringify(payload || req.body || {});
-    const secret = configuredSecret || 'cck_whsec_live_default';
-    const expectedSig = crypto.createHmac('sha256', secret).update(rawStr).digest('hex');
+    const expectedSig = crypto.createHmac('sha256', configuredSecret).update(rawStr).digest('hex');
     const providedSig = signatureHeader.replace(/^sha256=/, '');
     const expectedBuf = Buffer.from(expectedSig, 'utf8');
     const providedBuf = Buffer.from(providedSig, 'utf8');
     const isValid = expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
 
     if (!isValid) {
+      recordSecurityEvent({
+        correlation_id: req.correlationId || 'unknown',
+        event_type: 'webhook_auth_failure',
+        severity: 'HIGH',
+        path: '/api/v1/webhooks/ingest',
+        method: 'POST',
+        reason: 'HMAC-SHA256 webhook signature verification failed.',
+      });
       const dlq = createFailedChangeEvent({
         tenantId: tenantId || 'unauthenticated',
         sourceId: String(source || 'external_webhook'),
@@ -4314,12 +4829,6 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
     hmacVerified = true;
     const requestedTenant = ((req.headers['x-tenant-id'] as string) || (typeof req.body?.tenant_id === 'string' ? req.body.tenant_id : '')).trim();
     if (!tenantId) {
-      if (requestedTenant && requestedTenant !== 'tenant_default' && !configuredSecret) {
-        return res.status(403).json({
-          error: 'FORBIDDEN',
-          detail: 'Tenant-scoped webhooks require authenticated Bearer/API-key credentials or a dedicated configured CCK_WEBHOOK_SECRET.',
-        });
-      }
       tenantId = requestedTenant || 'tenant_default';
     }
   }
@@ -4332,7 +4841,6 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
     });
   }
 
-  const srcKey = String(source || req.headers['user-agent'] || 'external_webhook');
   const rl = checkRadarRateLimit({ tenantId, sourceId: srcKey, maxPerMinute: 240 });
   if (!rl.allowed) {
     return res.status(429).json({
@@ -4340,29 +4848,6 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
       detail: `Change Radar rate limit exceeded for source "${srcKey}".`,
       retry_after_seconds: rl.retryAfterSeconds,
     });
-  }
-
-  // Webhook Timestamp Replay Protection (checked before payload validation so expired tokens fail fast)
-  const timestampHeader = (req.headers['x-cck-timestamp'] || req.headers['x-timestamp']) as string;
-  if (timestampHeader) {
-    const reqTimestamp = parseInt(timestampHeader, 10);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (isNaN(reqTimestamp) || Math.abs(nowSec - reqTimestamp) > 300) {
-      const dlq = createFailedChangeEvent({
-        tenantId,
-        sourceId: srcKey,
-        rawPayload: (req.body as Record<string, unknown>) || {},
-        errorCode: 'EXPIRED_TIMESTAMP',
-        errorMessage: 'Webhook timestamp exceeds 300-second freshness window.',
-      });
-      dbState.failedChangeEvents.unshift(dlq);
-      persistDatabase();
-      return res.status(401).json({
-        error: 'EXPIRED_TIMESTAMP',
-        detail: 'Webhook timestamp exceeds 300-second freshness window.',
-        dead_letter_id: dlq.dead_letter_id,
-      });
-    }
   }
 
   if (!entity_id || !field_name) {
@@ -4392,7 +4877,7 @@ app.get('/api/v1/evidence', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Res
   res.json(dbState.evidenceList.filter((e) => e.tenant_id === auth.tenantId || e.metadata?.tenant_id === auth.tenantId));
 });
 
-app.post('/api/v1/evidence', requireAuth(WRITE_ROLES), (req: Request, res: Response) => {
+app.post('/api/v1/evidence', requireAuth(WRITE_ROLES, 'evidence:write'), (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   const mismatch = enforceTenantBodyMatch(req, auth);
   if (mismatch) return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
@@ -6038,6 +6523,9 @@ const evaluateActionHandler = (req: Request, res: Response) => {
   if (!WRITE_ROLES.includes(auth.role)) {
     return res.status(403).json({ error: 'FORBIDDEN', detail: 'Viewer role cannot execute or evaluate protected actions.' });
   }
+  if (!hasApiKeyScope(auth, 'gate:evaluate')) {
+    return res.status(403).json({ error: 'INSUFFICIENT_KEY_SCOPE', detail: 'API key lacks required scope (gate:evaluate).' });
+  }
   const mismatch = enforceTenantBodyMatch(req, auth);
   if (mismatch) {
     return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
@@ -6108,9 +6596,11 @@ app.get('/api/v1/audits', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Respo
   const auth = req.cckAuth!;
   const mismatch = enforceTenantBodyMatch(req, auth);
   if (mismatch) return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
-  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
+  const offset = Math.max(0, parseInt(req.query.offset as string, 10) || 0);
   const list = dbState.auditLedger.filter((a) => a.tenant_id === auth.tenantId);
-  res.json(list.slice(0, limit));
+  res.setHeader('X-Total-Count', String(list.length));
+  res.json(list.slice(offset, offset + limit));
 });
 
 app.get('/api/v1/audits/verify-chain', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
@@ -6369,7 +6859,7 @@ async function processSingleMcpMessage(
   res: Response,
   boundTenantId: string,
   boundAgentId: string | undefined,
-  authCtx: { userId: string; role: AuthRole }
+  authCtx: AuthenticatedContext
 ): Promise<{ isNotification: boolean; status: number; payload?: Record<string, unknown> }> {
   const { jsonrpc, id, method, params } = msg || {};
   const msgParams = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
@@ -6526,6 +7016,13 @@ async function processSingleMcpMessage(
     const toolArgs = (msgParams.arguments && typeof msgParams.arguments === 'object' ? msgParams.arguments : {}) as Record<string, unknown>;
 
     if (toolName === 'cck_get_receipt') {
+      if (!hasApiKeyScope(authCtx, ['mcp:invoke', 'receipts:read'])) {
+        return {
+          isNotification: false,
+          status: 403,
+          payload: { jsonrpc: '2.0', id, error: { code: -32003, message: 'INSUFFICIENT_KEY_SCOPE: API key lacks mcp:invoke or receipts:read scope.' } },
+        };
+      }
       const receiptId = typeof toolArgs.receipt_id === 'string' ? toolArgs.receipt_id.trim() : '';
       if (!receiptId) {
         return {
@@ -6568,6 +7065,28 @@ async function processSingleMcpMessage(
         isNotification: false,
         status: 403,
         payload: { jsonrpc: '2.0', id, error: { code: -32003, message: 'Viewer role cannot execute mutating MCP tools/call.' } },
+      };
+    }
+    const requiredToolScope: ApiKeyScope[] =
+      toolName === 'cck_evaluate_action'
+        ? ['mcp:invoke', 'gate:evaluate']
+        : toolName === 'cck_record_evidence'
+          ? ['mcp:invoke', 'evidence:write']
+          : toolName === 'cck_verify_heartbeat'
+            ? ['mcp:invoke', 'agent:heartbeat']
+            : ['mcp:invoke'];
+    if (!hasApiKeyScope(authCtx, requiredToolScope)) {
+      return {
+        isNotification: false,
+        status: 403,
+        payload: {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32003,
+            message: `INSUFFICIENT_KEY_SCOPE: API key lacks required scope (${requiredToolScope.join(' or ')}).`,
+          },
+        },
       };
     }
 
@@ -7205,6 +7724,14 @@ function authorizeReceiptAccess(
   }
   const authRes = resolveAuthContext(req);
   if (!authRes.ok) return authRes;
+  if (!hasApiKeyScope(authRes.ctx, 'receipts:read')) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'INSUFFICIENT_KEY_SCOPE',
+      detail: 'API key lacks required scope (receipts:read).',
+    };
+  }
   if (receipt.tenant_id && receipt.tenant_id !== authRes.ctx.tenantId) {
     return {
       ok: false,
@@ -7216,15 +7743,35 @@ function authorizeReceiptAccess(
   return { ok: true, viaShare: false, auth: authRes.ctx };
 }
 
-app.get('/api/v1/receipts', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+app.get('/api/v1/receipts', requireAuth(ALL_AUTH_ROLES, 'receipts:read'), (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   const mismatch = enforceTenantBodyMatch(req, auth);
   if (mismatch) return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
-  const shouldRedact = req.query.redact !== 'false';
-  const list = dbState.receipts
-    .filter((r) => r.tenant_id === auth.tenantId)
-    .slice(0, 50);
-  res.json(shouldRedact ? redactObject(list) : list);
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
+  const offset = Math.max(0, parseInt(req.query.offset as string, 10) || 0);
+  const fullList = dbState.receipts.filter((r) => r.tenant_id === auth.tenantId);
+  res.setHeader('X-Total-Count', String(fullList.length));
+  res.json(redactObject(fullList.slice(offset, offset + limit)));
+});
+
+app.post('/api/v1/receipts/:id/share', requireAuth(ALL_AUTH_ROLES, 'receipts:read'), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const receipt = dbState.receipts.find((r) => r.receipt_id === req.params.id);
+  if (!receipt) {
+    return res.status(404).json({ error: 'Receipt not found' });
+  }
+  if (receipt.tenant_id && receipt.tenant_id !== auth.tenantId) {
+    return res.status(403).json({ error: 'FORBIDDEN', detail: 'Cross-tenant receipt sharing prohibited.' });
+  }
+  if (!receipt.shareable_token || receipt.shareable_token === '***REDACTED***') {
+    receipt.shareable_token = crypto.randomBytes(16).toString('hex');
+    persistDatabase();
+  }
+  res.json({
+    receipt_id: receipt.receipt_id,
+    shareable_token: receipt.shareable_token,
+    share_path: `/api/v1/receipts/${encodeURIComponent(receipt.receipt_id)}?share=true&share_token=${encodeURIComponent(receipt.shareable_token)}`,
+  });
 });
 
 app.get('/api/v1/receipts/:id', (req: Request, res: Response) => {
@@ -7236,8 +7783,7 @@ app.get('/api/v1/receipts/:id', (req: Request, res: Response) => {
   if (!access.ok) {
     return res.status(access.status).json({ error: access.error, detail: access.detail });
   }
-  const shouldRedact = req.query.redact !== 'false';
-  res.json(shouldRedact ? redactObject(receipt) : receipt);
+  res.json(redactObject(receipt));
 });
 
 app.get('/api/v1/receipts/:id/export', (req: Request, res: Response) => {
@@ -7250,8 +7796,7 @@ app.get('/api/v1/receipts/:id/export', (req: Request, res: Response) => {
     return res.status(access.status).json({ error: access.error, detail: access.detail });
   }
   const format = req.query.format || 'json';
-  const shouldRedact = req.query.redact !== 'false';
-  const data = shouldRedact ? redactObject(receipt) : receipt;
+  const data = redactObject(receipt);
 
   if (format === 'html') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -9419,7 +9964,7 @@ app.post('/api/v1/agents/:id/evaluate-capability', requireAuth(WRITE_ROLES), (re
     agent_version: (agent as any)?.version || '1.0.0',
     skills_used: skillsList,
     task_name: task_name || 'verified_execution_suite',
-    model_id: model_id || 'gemini-1.5-flash',
+    model_id: model_id || 'gemini-4-hydrogen',
     results: {
       total_tests: totalTests,
       passed,
@@ -10449,7 +10994,7 @@ app.patch('/api/v1/mcp/gateway/upstreams/:id/status', requireAuth(SUPERVISOR_ROL
   res.json(up);
 });
 
-app.post('/api/v1/mcp/gateway/invoke', requireAuth(WRITE_ROLES), asyncHandler(async (req: Request, res: Response) => {
+app.post('/api/v1/mcp/gateway/invoke', requireAuth(WRITE_ROLES, 'mcp:invoke'), asyncHandler(async (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   const mismatch = enforceTenantBodyMatch(req, auth);
   if (mismatch) return res.status(403).json({ error: 'FORBIDDEN', detail: mismatch });
@@ -11795,12 +12340,15 @@ app.get('/api/v1/trust/profiles/:id/badge.svg', (req: Request, res: Response) =>
 // Batch 3 — Privacy-Respecting Growth & Adoption Analytics
 // -------------------------------------------------------------
 app.get('/api/v1/analytics/adoption', (req: Request, res: Response) => {
-  dbState.adoptionAnalytics.active_projects_count = dbState.projects.length;
   const authRes = resolveAuthContext(req);
   const tenantOptedOut = authRes.ok && dbState.adoptionAnalytics.tenant_opt_outs?.[authRes.ctx.tenantId] === true;
   const { tenant_opt_outs: _hidden, ...publicSummary } = dbState.adoptionAnalytics;
+  const tenantProjectsCount = authRes.ok
+    ? dbState.projects.filter((p) => p.tenant_id === authRes.ctx.tenantId).length
+    : 0;
   res.json({
     ...publicSummary,
+    active_projects_count: tenantProjectsCount,
     analytics_enabled: tenantOptedOut ? false : dbState.adoptionAnalytics.analytics_enabled,
   });
 });
@@ -11812,7 +12360,7 @@ app.post('/api/v1/analytics/events', requireAuth(ALL_AUTH_ROLES), (req: Request,
     analytics: dbState.adoptionAnalytics,
     eventType: event_type,
     tenantId: auth.tenantId,
-    activeProjectsCount: dbState.projects.length,
+    activeProjectsCount: dbState.projects.filter((p) => p.tenant_id === auth.tenantId).length,
     hasAttributionConsent: attribution_consent === true,
   });
   persistDatabase();
@@ -11994,15 +12542,82 @@ app.get('/terms', (_req: Request, res: Response) => {
 </body></html>`);
 });
 
+// -------------------------------------------------------------
+// OpenAPI Spec, Interactive API Docs, Observability & Agent Validation
+// -------------------------------------------------------------
+app.get('/api/v1/openapi.json', (req: Request, res: Response) => {
+  const origin = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
+  res.json(buildOpenApiSpec(origin));
+});
+
+app.get('/api-docs', (req: Request, res: Response) => {
+  const origin = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(renderApiDocsHtml(origin));
+});
+
+app.get('/api/v1/security/events', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
+  const filtered = securityEventsRing.filter((e) => !e.tenant_id || e.tenant_id === auth.tenantId);
+  res.json({
+    total: filtered.length,
+    events: filtered.slice(0, limit),
+  });
+});
+
+app.get('/api/v1/security/alerts', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const alerts = securityEventsRing.filter(
+    (e) =>
+      (e.severity === 'HIGH' || e.severity === 'CRITICAL') &&
+      (!e.tenant_id || e.tenant_id === auth.tenantId)
+  );
+  res.json({
+    active_alerts_count: alerts.length,
+    alerts: alerts.slice(0, 50),
+  });
+});
+
+app.post('/api/v1/agent-validation/run', requireAuth(SUPERVISOR_ROLES), asyncHandler(async (req: Request, res: Response) => {
+  if (!isGeminiKeyConfigured()) {
+    return res.status(503).json({
+      error: 'GEMINI_API_KEY_NOT_CONFIGURED',
+      detail: 'GEMINI_API_KEY must be configured on the server runtime to run live Gemini AI agent validation.',
+    });
+  }
+  const auth = req.cckAuth!;
+  const authHeader = (req.headers['authorization'] as string) || '';
+  const supervisorToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : extractSessionCookie(req);
+  const project = dbState.projects.find((p) => p.tenant_id === auth.tenantId);
+  if (!project || !supervisorToken) {
+    return res.status(400).json({
+      error: 'MISSING_WORKSPACE',
+      detail: 'Active tenant workspace project and session token are required to run validation.',
+    });
+  }
+  const addr = activeHttpServer?.address();
+  const activePort = typeof addr === 'object' && addr ? addr.port : PORT;
+  const localBase = `http://127.0.0.1:${activePort}`;
+  const report = await runRealGeminiAgentValidationSuite({
+    baseUrl: localBase,
+    supervisorToken,
+    projectId: project.project_id,
+    tenantId: auth.tenantId,
+  });
+  res.status(report.executed ? 200 : 503).json(report);
+}));
+
 // Central API Error Middleware (fail-closed JSON error handling)
-app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent) return;
   const status = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 500;
   const message = err instanceof Error ? err.message : 'Internal server error';
-  console.error('[CCK API Error]', err);
+  console.error(`[CCK API Error] correlation_id=${req.correlationId || 'unknown'}`, err);
   res.status(status >= 400 && status < 600 ? status : 500).json({
     error: status === 400 ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',
     detail: status === 400 ? message : 'Request processing failed safely.',
+    correlation_id: req.correlationId,
   });
 });
 
@@ -12010,6 +12625,11 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 // Vite Dev Middleware & Server Launch
 // -------------------------------------------------------------
 export async function startServer(portOverride?: number, customExecutor?: SqlExecutor): Promise<http.Server> {
+  if (usingEphemeralSigningSecret || usingEphemeralHmacSecret || !process.env.CCK_WEBHOOK_SECRET) {
+    console.warn(
+      `[CCK Security Config] Runtime secret readiness: signing_secret=${usingEphemeralSigningSecret ? 'ephemeral' : 'env'}, hmac_secret=${usingEphemeralHmacSecret ? 'ephemeral' : 'env'}, webhook_secret=${process.env.CCK_WEBHOOK_SECRET ? 'env' : 'unset (HMAC webhook ingestion fail-closed)'}`
+    );
+  }
   if (!persistenceInitialized || customExecutor) {
     await initializePersistence(customExecutor);
   }
@@ -12027,7 +12647,14 @@ export async function startServer(portOverride?: number, customExecutor?: SqlExe
   if (useProdStatic) {
     app.use(express.static(distPath));
     app.get('*', (req: Request, res: Response, next) => {
-      if (req.path.startsWith('/api') || req.path === '/health' || req.path === '/mcp' || req.path === '/privacy' || req.path === '/terms') {
+      if (
+        req.path.startsWith('/api') ||
+        req.path === '/health' ||
+        req.path === '/mcp' ||
+        req.path === '/privacy' ||
+        req.path === '/terms' ||
+        req.path === '/api-docs'
+      ) {
         return next();
       }
       res.sendFile(path.join(distPath, 'index.html'));
@@ -12035,11 +12662,12 @@ export async function startServer(portOverride?: number, customExecutor?: SqlExe
   } else if (process.env.CCK_DISABLE_VITE !== '1') {
     try {
       const { createServer: createViteServer } = await import('vite');
+      const hmrDisabled = process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
       const vite = await createViteServer({
         server: {
           middlewareMode: true,
-          ws: { server: httpServer },
-          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+          ws: hmrDisabled ? false : { server: httpServer },
+          hmr: hmrDisabled ? false : { server: httpServer },
           allowedHosts: true,
         },
         appType: 'spa',
@@ -12050,7 +12678,14 @@ export async function startServer(portOverride?: number, customExecutor?: SqlExe
       if (hasDist) {
         app.use(express.static(distPath));
         app.get('*', (req: Request, res: Response, next) => {
-          if (req.path.startsWith('/api') || req.path === '/health' || req.path === '/mcp' || req.path === '/privacy' || req.path === '/terms') {
+          if (
+            req.path.startsWith('/api') ||
+            req.path === '/health' ||
+            req.path === '/mcp' ||
+            req.path === '/privacy' ||
+            req.path === '/terms' ||
+            req.path === '/api-docs'
+          ) {
             return next();
           }
           res.sendFile(path.join(distPath, 'index.html'));

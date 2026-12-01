@@ -45,7 +45,10 @@ test('SEC-REG-01: Webhook Cross-Tenant Spoofing & Timestamp Replay Hardening', a
     },
     body: JSON.stringify(forgedPayload),
   });
-  assert.equal(spoofRes.status, 403, 'Default webhook secret must NOT mutate another tenant via spoofed x-tenant-id');
+  assert.ok(
+    spoofRes.status === 401 || spoofRes.status === 403,
+    `Default webhook secret must NOT mutate another tenant via spoofed x-tenant-id (got ${spoofRes.status})`
+  );
 
   // 2) Victim fact remains VALID
   const factsAfter = await (await fetch(`${BASE_URL}/api/v1/facts`, { headers: victim.headers })).json();

@@ -1,10 +1,17 @@
 """CCK Official Python Client."""
 
+import json
 import os
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Dict, Optional
 from urllib.parse import quote, quote_plus
-import httpx
+
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore
 
 from cck_sdk.exceptions import CCKActionBlockedError, CCKConnectionError, CCKError
 from cck_sdk.models import (
@@ -46,7 +53,37 @@ class CCKClient:
             headers["x-tenant-id"] = self.tenant_id
         return headers
 
-    def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
+    def _request_urllib(self, method: str, url: str, headers: Dict[str, str], **kwargs) -> Any:
+        data_bytes = None
+        if "json" in kwargs and kwargs["json"] is not None:
+            data_bytes = json.dumps(kwargs["json"]).encode("utf-8")
+        elif "data" in kwargs and kwargs["data"] is not None:
+            raw_data = kwargs["data"]
+            data_bytes = raw_data.encode("utf-8") if isinstance(raw_data, str) else raw_data
+
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                status_code = getattr(resp, "status", 200)
+                body = resp.read().decode("utf-8")
+                if status_code == 204 or not body:
+                    return {}
+                return json.loads(body)
+        except urllib.error.HTTPError as http_err:
+            raw_body = ""
+            try:
+                raw_body = http_err.read().decode("utf-8")
+            except Exception:
+                raw_body = str(http_err)
+            detail = raw_body
+            try:
+                parsed = json.loads(raw_body)
+                detail = parsed.get("detail", parsed.get("error", raw_body))
+            except Exception:
+                pass
+            raise CCKError(f"CCK API Error [HTTP {http_err.code}]: {detail}") from http_err
+
+    def _request(self, method: str, endpoint: str, **kwargs) -> Any:
         url = f"{self.base_url}{endpoint}"
         headers = self._get_headers()
         if "headers" in kwargs:
@@ -55,19 +92,21 @@ class CCKClient:
         last_error = None
         for attempt in range(self.max_retries + 1):
             try:
-                with httpx.Client(timeout=self.timeout) as client:
-                    resp = client.request(method, url, headers=headers, **kwargs)
-                    if resp.status_code >= 400:
-                        detail = resp.text
-                        try:
-                            parsed = resp.json()
-                            detail = parsed.get("detail", parsed.get("error", resp.text))
-                        except Exception:
-                            pass
-                        raise CCKError(f"CCK API Error [HTTP {resp.status_code}]: {detail}")
-                    if resp.status_code == 204 or not resp.content:
-                        return {}
-                    return resp.json()
+                if httpx is not None:
+                    with httpx.Client(timeout=self.timeout) as client:
+                        resp = client.request(method, url, headers=headers, **kwargs)
+                        if resp.status_code >= 400:
+                            detail = resp.text
+                            try:
+                                parsed = resp.json()
+                                detail = parsed.get("detail", parsed.get("error", resp.text))
+                            except Exception:
+                                pass
+                            raise CCKError(f"CCK API Error [HTTP {resp.status_code}]: {detail}")
+                        if resp.status_code == 204 or not resp.content:
+                            return {}
+                        return resp.json()
+                return self._request_urllib(method, url, headers, **kwargs)
             except CCKError:
                 raise
             except Exception as ex:
@@ -98,6 +137,7 @@ class CCKClient:
             },
             "capability": action.capability,
             "target": action.target,
+            "command": action.command,
             "entity_id": action.entity_id,
             "tool_id": action.tool_id,
             "delegation_id": action.delegation_id,
@@ -336,6 +376,29 @@ class CCKClient:
         """Discover verified MCP tools and connectors in the public CCK Trust Registry."""
         suffix = f"?q={quote_plus(query)}" if query else ""
         return self._request("GET", f"/api/v1/trust/registry{suffix}")
+
+    def list_pending_approvals(self) -> list:
+        """List pending human-in-the-loop approval requests."""
+        return self._request("GET", "/api/v1/approvals")
+
+    def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        reviewer: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Resolve a pending human-in-the-loop approval request."""
+        payload: Dict[str, Any] = {"approved": approved}
+        if reviewer is not None:
+            payload["reviewer"] = reviewer
+        if notes is not None:
+            payload["notes"] = notes
+        return self._request("POST", f"/api/v1/approvals/{quote(approval_id, safe='')}/resolve", json=payload)
+
+    def list_facts(self) -> list:
+        """List grounded facts registered for the active tenant."""
+        return self._request("GET", "/api/v1/facts")
 
     def get_receipt(self, receipt_id: str, share_token: Optional[str] = None) -> DecisionReceipt:
         """Retrieve durable decision receipt (by auth or signed share token)."""

@@ -65,9 +65,9 @@ Autonomous LLM agents maintain decisions inside volatile context windows. When a
 2. **Layer 2: Execution Adapters & Connectors** — Isolating agents from raw APIs. Supports Conditional Writes (Compare-And-Swap), Compensation rollbacks, and secret sanitation.
 3. **Layer 3: Control Plane & Governance** — Active security policies (`POL-SEC`), blast-radius limits, human supervisor review queues, and multi-tenant project isolation.
 4. **Layer 4: Audit, Observability & Recovery** — Cryptographically chained SHA-256 event ledger, automated decision replay, and impact analysis.
-5. **Layer 5: Testing & Fault Injection Lab** — CLI scenarios runner (`cck test ./scenarios`), network timeout simulation, and non-destructive replay.
+5. **Layer 5: Testing & Fault Injection Lab** — CLI tooling (`npx tsx src/cli/cck.ts scan|pr-guard|connector-test|mcp`), automated acceptance scenarios (`POST /api/v1/scenarios/run`), network timeout simulation, and non-destructive replay.
 6. **Layer 6: Integrations & Developer Platform** — Model Context Protocol (MCP) server, native Python and TypeScript SDKs, and REST API endpoints.
-7. **Layer 7: Multi-Tenancy & Enterprise Cloud** — Tenant workspace boundaries, SQLite WAL mode for local high-performance operations, and documented PostgreSQL enterprise schema.
+7. **Layer 7: Multi-Tenancy & Enterprise Cloud** — Tenant workspace boundaries, durable file-backed atomic persistence (`CCK_DATA_FILE`), and PostgreSQL persistence (`SUPABASE_DB_URL` / `migrations/`).
 
 ---
 
@@ -151,18 +151,27 @@ CCK implements the **Model Context Protocol (MCP)** (`2025-03-26` Streamable HTT
 
 ## 💻 Developer SDKs
 
-### Python SDK (`packages/cck-python-sdk`)
+### Python SDK (Workspace package `packages/cck-python-sdk`)
+
+```bash
+pip install -e ./packages/cck-python-sdk
+```
 
 ```python
-from cck_sdk import CCKClient
+from cck_sdk import CCKClient, AgentAction, AgentIdentity, ActionSeverity
 
 client = CCKClient(base_url="http://localhost:3000", api_key="cck_live_...")
 
 # Pre-execution check
 verdict = client.evaluate_action(
-    capability="logistics.ship",
-    target="courier.fedex",
-    command="dispatch_parcel(order_id='1099')"
+    AgentAction(
+        agent=AgentIdentity(agent_id="agent-fulfillment", name="Fulfillment Agent"),
+        session_id="sess-order-1099",
+        capability="logistics.ship",
+        target="courier.fedex",
+        command="dispatch_parcel(order_id='1099')",
+        severity=ActionSeverity.MUTATION,
+    )
 )
 
 if verdict.is_allowed:
@@ -171,17 +180,24 @@ else:
     print(f"Action Blocked by CCK: {verdict.reason}")
 ```
 
-### TypeScript SDK (`packages/cck-ts-sdk`)
+### TypeScript SDK (Workspace package `packages/cck-ts-sdk` / `@cck/sdk`)
+
+```bash
+npm --prefix packages/cck-ts-sdk install && npm --prefix packages/cck-ts-sdk run build
+```
 
 ```typescript
-import { CCKClient } from '@cck/sdk';
+import { CCKClient } from './packages/cck-ts-sdk/dist/index.js';
 
 const cck = new CCKClient({ baseUrl: 'http://localhost:3000', apiKey: 'cck_live_...' });
 
 const verdict = await cck.evaluateAction({
+  agent: { agent_id: 'agent-fulfillment', name: 'Fulfillment Agent' },
+  session_id: 'sess-order-1099',
   capability: 'logistics.ship',
   target: 'courier.fedex',
-  command: 'dispatch_parcel(order_id="1099")'
+  command: 'dispatch_parcel(order_id="1099")',
+  severity: 'MUTATION',
 });
 
 if (verdict.decision === 'ALLOW') {
@@ -217,17 +233,20 @@ curl -X GET http://localhost:3000/api/v1/audits/verify-chain \
 
 ---
 
-## 🧪 Scenarios Testing Lab (`cck test`)
+## 🧪 Scenarios Testing Lab & CLI
 
-Run the automated acceptance scenarios suite:
+Run the automated acceptance scenarios suite or static CLI analyzers:
 
 ```bash
-# Run via authenticated API
+# Run acceptance scenarios via authenticated API
 curl -X POST http://localhost:3000/api/v1/scenarios/run \
   -H "Authorization: Bearer <your_session_token>"
 
-# Or via Python CLI (when installed)
-cck test ./scenarios
+# Or run the CCK CLI analyzers & MCP stdio bridge
+npx tsx src/cli/cck.ts scan . --format summary
+npx tsx src/cli/cck.ts pr-guard --diff-file <diff.patch>
+npx tsx src/cli/cck.ts connector-test --manifest <manifest.json>
+npx tsx src/cli/cck.ts mcp
 ```
 
 ### Verified Test Suite:
@@ -246,8 +265,9 @@ Copy `.env.example` to `.env`:
 
 ```env
 PORT=3000
-ENVIRONMENT=production
-DATABASE_URL=sqlite:///cck.db
+NODE_ENV=production
+SUPABASE_DB_URL=postgresql://...
+CCK_DATA_FILE=/app/data/cck-state.json
 ENABLE_TAMPER_EVIDENT_CHAIN=true
 DEFAULT_TENANT_ID=tenant-corp-acme
 ```

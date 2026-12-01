@@ -88,21 +88,21 @@ The functional audit verified that all platform capabilities operate reliably, d
 - **Status:** **PASS**
 
 ### Journey 13: Official Python SDK Client Integration
-- **Capability:** Python SDK client (`packages/cck-python-sdk` / `src/cck`) providing `CCKClient` and `@cck_guard` decorator.
-- **Module:** `src.cck.client.CCKClient`, `src.cck.guard.cck_guard`
-- **Verification Evidence:** SDK transparently handles bearer token transmission, fail-closed exception handling, and heartbeat telemetry.
+- **Capability:** Python SDK package (`packages/cck-python-sdk`) providing `CCKClient` and `with_cck_guard` / `cck_protect` decorators.
+- **Module:** `cck_sdk.client.CCKClient`, `cck_sdk.guard.with_cck_guard`
+- **Verification Evidence:** SDK handles bearer/`x-api-key` token transmission, fail-closed exception handling, and heartbeat telemetry.
 - **Status:** **PASS**
 
 ### Journey 14: Official TypeScript SDK Distributable (`@cck/sdk`)
 - **Capability:** Production TypeScript SDK package with ESM & NodeNext compliance, full typings, and fail-closed action guards.
 - **Package:** `packages/cck-ts-sdk`
-- **Verification Evidence:** `tests/ts_tests/saas_production_e2e.test.ts` (Subtest 7) directly imported `@cck/sdk` and verified `cckGuard` blocking drifted execution without throwing unhandled exceptions.
+- **Verification Evidence:** `tests/ts_tests/saas_production_e2e.test.ts` directly imported `@cck/sdk` and verified `withCCKGuard` blocking drifted execution without throwing unhandled exceptions.
 - **Status:** **PASS**
 
 ### Journey 15: Model Context Protocol (MCP) Server Tools
-- **Capability:** Native MCP JSON-RPC 2.0 server enabling Claude Desktop, Cursor, and LLM agent frameworks to query facts and evaluate actions.
-- **Endpoint:** `POST /api/v1/mcp`
-- **Verification Evidence:** Subtest 6 confirmed `tools/list` returns `evaluate_action`, `query_fact`, `ingest_evidence`, and `tools/call` executes real Action Gate evaluations.
+- **Capability:** Native MCP JSON-RPC 2.0 server (`2025-03-26` Streamable HTTP & `2024-11-05`) enabling Claude Code, Cursor, VS Code, and LLM agent frameworks to inspect facts/receipts, record evidence, and evaluate actions.
+- **Endpoint:** `POST /mcp` (and `/api/v1/mcp` alias)
+- **Verification Evidence:** `tools/list` returns `cck_evaluate_action`, `cck_gateway_call`, `cck_record_evidence`, `cck_verify_heartbeat`, and `cck_get_receipt`, and `tools/call` executes authenticated Action Gate evaluations.
 - **Status:** **PASS**
 
 ### Journey 16: Failure Lab Isolation & Clean Persistence

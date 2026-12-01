@@ -325,14 +325,54 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
   const selectedProPlan = plans.find((p) => p.plan_key === selectedProKey);
 
   const statusLabelMap: Record<string, { text: string; tone: string }> = {
-    free_active: { text: 'FREE TIER ACTIVE', tone: 'bg-slate-500/15 text-slate-300 border-slate-600/50' },
-    pending_checkout: { text: 'CHECKOUT PENDING WEBHOOK', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
-    active: { text: 'PRO ACTIVE', tone: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
-    trialing: { text: 'PRO TRIALING', tone: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40' },
-    canceled_at_period_end: { text: 'CANCELING AT PERIOD END', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
-    past_due: { text: 'PAST DUE (PAUSED)', tone: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-    canceled: { text: 'CANCELED (FREE)', tone: 'bg-slate-500/15 text-slate-300 border-slate-600/50' },
-    expired: { text: 'EXPIRED (FREE)', tone: 'bg-slate-500/15 text-slate-300 border-slate-600/50' },
+    free_active: {
+      text: 'FREE TIER ACTIVE',
+      tone: isDark
+        ? 'bg-slate-500/15 text-slate-300 border-slate-600/50'
+        : 'bg-slate-100 text-slate-700 border-slate-300',
+    },
+    pending_checkout: {
+      text: 'CHECKOUT PENDING WEBHOOK',
+      tone: isDark
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+        : 'bg-amber-50 text-amber-800 border-amber-300',
+    },
+    active: {
+      text: 'PRO ACTIVE',
+      tone: isDark
+        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+        : 'bg-emerald-50 text-emerald-800 border-emerald-300',
+    },
+    trialing: {
+      text: 'PRO TRIALING',
+      tone: isDark
+        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+        : 'bg-cyan-50 text-cyan-800 border-cyan-300',
+    },
+    canceled_at_period_end: {
+      text: 'CANCELING AT PERIOD END',
+      tone: isDark
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+        : 'bg-amber-50 text-amber-800 border-amber-300',
+    },
+    past_due: {
+      text: 'PAST DUE (PAUSED)',
+      tone: isDark
+        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+        : 'bg-rose-50 text-rose-800 border-rose-300',
+    },
+    canceled: {
+      text: 'CANCELED (FREE)',
+      tone: isDark
+        ? 'bg-slate-500/15 text-slate-300 border-slate-600/50'
+        : 'bg-slate-100 text-slate-700 border-slate-300',
+    },
+    expired: {
+      text: 'EXPIRED (FREE)',
+      tone: isDark
+        ? 'bg-slate-500/15 text-slate-300 border-slate-600/50'
+        : 'bg-slate-100 text-slate-700 border-slate-300',
+    },
   };
 
   const currentStatusBadge = statusLabelMap[entitlements?.status || 'free_active'] || statusLabelMap.free_active;
@@ -376,8 +416,12 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
           <span
             className={`px-2.5 py-1 rounded-md border text-[11px] font-mono font-semibold ${
               sandboxMode
-                ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                ? isDark
+                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                  : 'bg-amber-50 text-amber-800 border-amber-300'
+                : isDark
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-300'
             }`}
           >
             {sandboxMode ? 'WHOP SANDBOX MODE' : 'WHOP LIVE'}
@@ -398,14 +442,18 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
       {checkoutReturnNotice && (
         <div className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
           entitlements?.is_pro
-            ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
-            : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+            ? isDark
+              ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+            : isDark
+              ? 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+              : 'border-amber-300 bg-amber-50 text-amber-900'
         }`}>
           <div className="flex items-start space-x-2.5 text-xs">
             {entitlements?.is_pro ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
             ) : (
-              <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <Clock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
             )}
             <div>
               <p className="font-bold">
@@ -424,7 +472,9 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
             <button
               type="button"
               onClick={() => loadBillingState(true)}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold hover:border-cyan-500"
+              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold hover:border-cyan-500 ${
+                isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-800'
+              }`}
             >
               Verify Webhook State
             </button>
@@ -443,8 +493,14 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
 
       {/* Error / Config Notice */}
       {errorBanner && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 text-rose-200 p-3.5 text-xs flex items-center space-x-2">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div
+          className={`rounded-xl border p-3.5 text-xs flex items-center space-x-2 ${
+            isDark
+              ? 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+              : 'border-rose-300 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
           <span>{errorBanner}</span>
         </div>
       )}
@@ -467,11 +523,17 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">Current Workspace Plan</span>
+              <span className={`text-xs font-mono uppercase tracking-wider ${textMuted}`}>Current Workspace Plan</span>
               <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${currentStatusBadge.tone}`}>
                 {currentStatusBadge.text}
               </span>
-              <span className="px-2 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[10px] font-mono">
+              <span
+                className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                  isDark
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                }`}
+              >
                 ACTION GATE: FAIL-CLOSED
               </span>
             </div>
@@ -506,8 +568,10 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               disabled={downloadingBundle}
               className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-colors ${
                 entitlements?.is_pro
-                  ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
-                  : `${bgSubtle} text-slate-400 hover:border-slate-600`
+                  ? isDark
+                    ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
+                    : 'border-cyan-300 bg-cyan-50 text-cyan-800 hover:bg-cyan-100'
+                  : `${bgSubtle} ${textMuted} hover:border-slate-500`
               }`}
             >
               <Download className="w-3.5 h-3.5" />
@@ -521,7 +585,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 rel="noopener noreferrer"
                 className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 ${bgSubtle} hover:border-cyan-500`}
               >
-                <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+                <ExternalLink className="w-3.5 h-3.5 text-cyan-500" />
                 <span>Manage on Whop</span>
               </a>
             )}
@@ -530,7 +594,11 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCancelConfirmOpen((v) => !v)}
-                className="px-3.5 py-2 rounded-xl border border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40 text-xs font-semibold"
+                className={`px-3.5 py-2 rounded-xl border text-xs font-semibold ${
+                  isDark
+                    ? 'border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40'
+                    : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                }`}
               >
                 Cancel Subscription
               </button>
@@ -542,7 +610,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
         {cancelConfirmOpen && (
           <div className={`mt-4 pt-4 border-t ${borderSubtle} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
             <div className="text-xs">
-              <p className="font-bold text-rose-300">Confirm Cancellation</p>
+              <p className={`font-bold ${isDark ? 'text-rose-300' : 'text-rose-700'}`}>Confirm Cancellation</p>
               <p className={textMuted}>
                 Downgrading never deletes your projects, agents, facts, evidence, receipts, or audit logs, and Action Gate stays strictly Fail-Closed.
               </p>
@@ -552,7 +620,11 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 type="button"
                 disabled={canceling}
                 onClick={() => handleCancelSubscription(true)}
-                className="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30"
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                  isDark
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-200 hover:bg-amber-500/30'
+                    : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                }`}
               >
                 {canceling ? 'Processing...' : 'Cancel at Period End'}
               </button>
@@ -567,7 +639,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCancelConfirmOpen(false)}
-                className="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
+                className={`px-2.5 py-1.5 rounded-lg text-xs ${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`}
               >
                 Keep Pro
               </button>
@@ -578,18 +650,24 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
 
       {/* Hosted Checkout Ready Panel (Uses standard <a> link — no window.open) */}
       {activeCheckoutSession && (
-        <div className="rounded-2xl border border-cyan-500/50 bg-cyan-950/25 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div
+          className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+            isDark
+              ? 'border-cyan-500/50 bg-cyan-950/25'
+              : 'border-cyan-300 bg-cyan-50'
+          }`}
+        >
           <div className="space-y-1 text-xs">
             <div className="flex items-center space-x-2">
-              <Sparkles className="w-4 h-4 text-cyan-400" />
-              <span className="font-bold text-sm text-cyan-200">
+              <Sparkles className="w-4 h-4 text-cyan-500" />
+              <span className={`font-bold text-sm ${isDark ? 'text-cyan-200' : 'text-cyan-900'}`}>
                 Whop {activeCheckoutSession.sandbox ? 'Sandbox ' : ''}Checkout Session Ready
               </span>
             </div>
-            <p className="text-slate-300 font-mono tabular-nums">
+            <p className={`${isDark ? 'text-slate-300' : 'text-slate-700'} font-mono tabular-nums`}>
               Plan: {activeCheckoutSession.plan_key === 'pro_annual' ? 'Pro Annual ($190/year)' : 'Pro Monthly ($19/month)'} • Session: {activeCheckoutSession.checkout_id}
             </p>
-            <p className="text-slate-400">
+            <p className={textMuted}>
               Open the hosted Whop checkout page below to complete payment. Access unlocks automatically once Whop delivers the signed payment webhook.
             </p>
           </div>
@@ -608,9 +686,13 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
             <button
               type="button"
               onClick={() => handleCopyCheckoutUrl(activeCheckoutSession.purchase_url)}
-              className="px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-xs font-medium flex items-center space-x-1 hover:border-cyan-500"
+              className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center space-x-1 hover:border-cyan-500 ${
+                isDark
+                  ? 'border-slate-700 bg-slate-900 text-slate-200'
+                  : 'border-slate-300 bg-white text-slate-800'
+              }`}
             >
-              {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedUrl ? 'Copied' : 'Copy Link'}</span>
             </button>
           </div>
@@ -628,7 +710,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 billingCycle === 'monthly'
                   ? 'bg-cyan-500 text-slate-950'
-                  : `${textMuted} hover:text-white`
+                  : `${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`
               }`}
             >
               Monthly ($19/mo)
@@ -639,12 +721,16 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1.5 ${
                 billingCycle === 'annual'
                   ? 'bg-cyan-500 text-slate-950'
-                  : `${textMuted} hover:text-white`
+                  : `${textMuted} ${isDark ? 'hover:text-white' : 'hover:text-slate-900'}`
               }`}
             >
               <span>Annual ($190/yr)</span>
               <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                billingCycle === 'annual' ? 'bg-slate-950/20 text-slate-950' : 'bg-emerald-500/15 text-emerald-300'
+                billingCycle === 'annual'
+                  ? 'bg-slate-950/20 text-slate-950'
+                  : isDark
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-emerald-100 text-emerald-800'
               }`}>
                 Save $38
               </span>
@@ -664,7 +750,13 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                   </p>
                 </div>
                 {!entitlements?.is_pro && (
-                  <span className="px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[10px] font-mono font-bold">
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                      isDark
+                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                        : 'border-cyan-300 bg-cyan-50 text-cyan-800'
+                    }`}
+                  >
                     CURRENT
                   </span>
                 )}
@@ -675,7 +767,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 <span className={`text-xs font-mono ${textMuted}`}>/ forever</span>
               </div>
 
-              <ul className="space-y-2.5 text-xs pt-2 border-t border-slate-800/80">
+              <ul className={`space-y-2.5 text-xs pt-2 border-t ${borderSubtle}`}>
                 {(freePlan?.highlights || [
                   'Unlimited Fail-Closed Action Gate evaluations',
                   'Fact Registry, Evidence & Dependency Graph',
@@ -683,7 +775,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                   'Up to 3 Projects, 4 Agents, 5 Custom Policies & 3 Team Members',
                 ]).map((item) => (
                   <li key={item} className="flex items-start space-x-2">
-                    <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <Check className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -694,10 +786,14 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
               <button
                 type="button"
                 disabled
-                className={`w-full py-2.5 rounded-xl border text-xs font-semibold font-mono ${
+                className={`w-full py-2.5 rounded-xl border text-xs font-semibold font-mono cursor-default ${
                   !entitlements?.is_pro
-                    ? 'border-slate-700 bg-slate-800/70 text-slate-300 cursor-default'
-                    : 'border-slate-800 text-slate-500 cursor-default'
+                    ? isDark
+                      ? 'border-slate-700 bg-slate-800/70 text-slate-300'
+                      : 'border-slate-300 bg-slate-100 text-slate-700'
+                    : isDark
+                      ? 'border-slate-800 text-slate-500'
+                      : 'border-slate-200 text-slate-500'
                 }`}
               >
                 {!entitlements?.is_pro ? 'Active Default Plan ($0)' : 'Included Core Baseline'}
@@ -716,7 +812,13 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                     <h4 className="text-base font-bold">
                       {billingCycle === 'annual' ? 'Pro Annual' : 'Pro Monthly'}
                     </h4>
-                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono font-bold">
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                        isDark
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                          : 'bg-cyan-50 text-cyan-800 border-cyan-300'
+                      }`}
+                    >
                       RECOMMENDED
                     </span>
                   </div>
@@ -726,7 +828,13 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                   </p>
                 </div>
                 {entitlements?.is_pro && (
-                  <span className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-bold">
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                      isDark
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    }`}
+                  >
                     ACTIVE
                   </span>
                 )}
@@ -741,7 +849,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 </span>
               </div>
 
-              <ul className="space-y-2.5 text-xs pt-2 border-t border-slate-800/80">
+              <ul className={`space-y-2.5 text-xs pt-2 border-t ${borderSubtle}`}>
                 {(selectedProPlan?.highlights || [
                   'Everything in Free + Unlimited Projects, Agents & Policies',
                   'Unlimited Ephemeral Vault Secrets, Webhooks & Preflight Runs',
@@ -749,7 +857,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                   'Batch Counterfactual Stress Matrix & Policy Rollout Dry-Run Validator',
                 ]).map((item) => (
                   <li key={item} className="flex items-start space-x-2">
-                    <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                    <ShieldCheck className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -765,7 +873,11 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 <button
                   type="button"
                   disabled
-                  className="w-full py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-bold font-mono cursor-default"
+                  className={`w-full py-2.5 rounded-xl border text-xs font-bold font-mono cursor-default ${
+                    isDark
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  }`}
                 >
                   Active Subscription ({billingCycle === 'annual' ? '$190/yr' : '$19/mo'})
                 </button>
@@ -799,7 +911,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className={`border-b ${borderSubtle} ${bgSubtle} text-[11px] font-mono uppercase text-slate-400`}>
+            <thead className={`border-b ${borderSubtle} ${bgSubtle} text-[11px] font-mono uppercase ${textMuted}`}>
               <tr>
                 <th className="px-5 py-2.5">Capability / Resource</th>
                 <th className="px-5 py-2.5">Your Usage</th>
@@ -887,17 +999,23 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
             <p>No billing transactions recorded for this workspace yet.</p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/70">
+          <div className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-200'}`}>
             {history.map((item) => (
               <div key={item.history_id} className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div className="space-y-0.5">
                   <div className="flex items-center space-x-2 font-mono">
-                    <span className="font-bold text-cyan-300">{item.event_type}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px]">
+                    <span className={`font-bold ${isDark ? 'text-cyan-300' : 'text-cyan-700'}`}>{item.event_type}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-slate-200'
+                          : 'bg-slate-100 border-slate-300 text-slate-700'
+                      }`}
+                    >
                       {item.status}
                     </span>
                     {typeof item.amount_usd === 'number' && (
-                      <span className="tabular-nums text-emerald-400 font-semibold">
+                      <span className="tabular-nums text-emerald-500 font-semibold">
                         ${item.amount_usd} {item.currency}
                       </span>
                     )}
@@ -914,7 +1032,7 @@ export const BillingPricingView: React.FC<BillingPricingViewProps> = ({
                 <div className="font-mono flex items-center space-x-2">
                   <span>checkout.{chk.status}</span>
                   <span className={textMuted}>({chk.plan_key})</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border border-slate-700">
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded border ${borderSubtle}`}>
                     {chk.sandbox ? 'SANDBOX' : 'LIVE'}
                   </span>
                 </div>

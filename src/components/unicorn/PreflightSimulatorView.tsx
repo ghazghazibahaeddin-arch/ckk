@@ -287,7 +287,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             </div>
 
             <div className={`p-3 rounded-xl border space-y-2.5 ${subCls}`}>
-              <div className="font-semibold text-[11px] text-slate-300">Candidate Agent Action</div>
+              <div className={`font-semibold text-[11px] ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Candidate Agent Action</div>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
@@ -358,7 +358,7 @@ export const PreflightSimulatorView: React.FC<Props> = ({
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                 <div>
                   <h3 className="text-sm font-bold">{activeRun.name}</h3>
                   <div className="text-[11px] font-mono text-slate-400 mt-0.5">
@@ -413,22 +413,22 @@ export const PreflightSimulatorView: React.FC<Props> = ({
               </div>
 
               {/* Action Diff Table */}
-              <div className="overflow-x-auto border border-slate-800 rounded-xl">
+              <div className={`overflow-x-auto border rounded-xl ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400 font-mono text-[11px]">
+                    <tr className={`border-b font-mono text-[11px] ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
                       <th className="py-2.5 px-3">Action / Capability</th>
                       <th className="py-2.5 px-3">Exposure</th>
                       <th className="py-2.5 px-3">Baseline → Simulated</th>
                       <th className="py-2.5 px-3">Triggered Policy</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70">
+                  <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-200'}`}>
                     {activeRun.diffs.slice(0, 15).map((d) => (
-                      <tr key={d.item_id} className={d.changed ? 'bg-amber-950/15' : 'hover:bg-slate-800/30'}>
+                      <tr key={d.item_id} className={d.changed ? (isDark ? 'bg-amber-950/15' : 'bg-amber-50/60') : isDark ? 'hover:bg-slate-800/30' : 'hover:bg-slate-50'}>
                         <td className="py-2.5 px-3">
-                          <div className="font-mono font-semibold text-slate-200">{d.capability}</div>
-                          <div className="text-[11px] font-mono text-slate-400 truncate max-w-[200px]">{d.target}</div>
+                          <div className={`font-mono font-semibold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{d.capability}</div>
+                          <div className={`text-[11px] font-mono truncate max-w-[200px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{d.target}</div>
                         </td>
                         <td className="py-2.5 px-3 font-mono tabular-nums">
                           {d.amount_usd > 0 ? `$${d.amount_usd.toLocaleString()}` : '—'}

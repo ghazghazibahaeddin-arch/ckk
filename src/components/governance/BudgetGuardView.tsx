@@ -29,7 +29,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
   onRefresh,
   tenantId,
   apiFetch,
-  isDark: _isDark,
+  isDark,
   bgCard,
   bgSubtle,
   textMuted,
@@ -196,24 +196,24 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Total Spent (USD)</div>
-          <div className="text-2xl font-bold mt-1 text-zinc-100">${totalSpent.toFixed(4)}</div>
-          <div className="text-xs text-muted-foreground mt-1">Across all scopes</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Total Spent (USD)</div>
+          <div className={`text-2xl font-bold mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>${totalSpent.toFixed(4)}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Across all scopes</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Total Ceiling Cap</div>
-          <div className="text-2xl font-bold mt-1 text-amber-400">${totalBudgetCap.toFixed(2)}</div>
-          <div className="text-xs text-muted-foreground mt-1">Hard limit sum</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Total Ceiling Cap</div>
+          <div className="text-2xl font-bold mt-1 text-amber-500">${totalBudgetCap.toFixed(2)}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Hard limit sum</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Active Policies</div>
-          <div className="text-2xl font-bold mt-1 text-emerald-400">{activeCount}</div>
-          <div className="text-xs text-muted-foreground mt-1">Under strict governance</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Active Policies</div>
+          <div className="text-2xl font-bold mt-1 text-emerald-500">{activeCount}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Under strict governance</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Halted / Exhausted</div>
-          <div className="text-2xl font-bold mt-1 text-rose-400">{haltedCount}</div>
-          <div className="text-xs text-muted-foreground mt-1">Denial-of-wallet active</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Halted / Exhausted</div>
+          <div className="text-2xl font-bold mt-1 text-rose-500">{haltedCount}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Denial-of-wallet active</div>
         </div>
       </div>
 
@@ -226,12 +226,12 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               <ShieldAlert className="w-4 h-4 text-amber-400" />
               Configured Budget Guard Policies
             </h3>
-            <span className="text-xs text-muted-foreground">{budgets.length} policies</span>
+            <span className={`text-xs ${textMuted}`}>{budgets.length} policies</span>
           </div>
 
           <div className="space-y-3">
             {budgets.length === 0 ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">No budget policies found.</div>
+              <div className={`p-8 text-center text-sm ${textMuted}`}>No budget policies found.</div>
             ) : (
               budgets.map((b) => {
                 const spent = Number(b.usage?.spent_usd ?? 0);
@@ -245,24 +245,24 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                     key={b.budget_id}
                     className={`p-4 rounded-xl border transition-all ${
                       isHalted
-                        ? 'bg-rose-950/20 border-rose-800/60'
-                        : `bg-zinc-900/60 border-zinc-800 hover:${bgSubtle}`
+                        ? isDark ? 'bg-rose-950/20 border-rose-800/60' : 'bg-rose-50 border-rose-200'
+                        : `${bgSubtle} ${borderSubtle}`
                     }`}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        <span className="px-2 py-0.5 rounded text-xs font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/20">
                           {b.scope_type}: {b.scope_id}
                         </span>
-                        <span className="font-mono text-xs text-muted-foreground">{b.budget_id}</span>
+                        <span className={`font-mono text-xs ${textMuted}`}>{b.budget_id}</span>
                       </div>
                       <div>
                         {isHalted ? (
-                          <span className="flex items-center gap-1 text-xs font-bold text-rose-400">
+                          <span className="flex items-center gap-1 text-xs font-bold text-rose-500">
                             <XCircle className="w-3.5 h-3.5" /> {b.status}
                           </span>
                         ) : (
-                          <span className="flex items-center gap-1 text-xs font-semibold text-emerald-400">
+                          <span className="flex items-center gap-1 text-xs font-semibold text-emerald-500">
                             <CheckCircle2 className="w-3.5 h-3.5" /> ACTIVE
                           </span>
                         )}
@@ -272,12 +272,12 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                     {/* Progress Bar */}
                     <div className="mt-3 space-y-1">
                       <div className="flex justify-between text-xs">
-                        <span className="text-muted-foreground">Spent: ${spent.toFixed(4)}</span>
-                        <span className="font-semibold text-zinc-300">
+                        <span className={textMuted}>Spent: ${spent.toFixed(4)}</span>
+                        <span className="font-semibold">
                           ${remaining.toFixed(4)} remaining of ${max.toFixed(2)}
                         </span>
                       </div>
-                      <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
+                      <div className={`w-full h-2 rounded-full ${isDark ? 'bg-slate-800' : 'bg-slate-200'} overflow-hidden`}>
                         <div
                           className={`h-full transition-all duration-300 ${
                             pct >= 90 ? 'bg-rose-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
@@ -289,20 +289,20 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
 
                     {/* Sub Counters */}
                     <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                      <div className="p-2 rounded bg-zinc-950/60 border border-zinc-800/80">
-                        <div className="text-muted-foreground text-[11px]">Model Calls</div>
+                      <div className={`p-2 rounded border ${borderSubtle} ${bgCard}`}>
+                        <div className={`${textMuted} text-[11px]`}>Model Calls</div>
                         <div className="font-semibold mt-0.5">
                           {b.usage?.model_calls || 0} / {b.limits?.max_model_calls}
                         </div>
                       </div>
-                      <div className="p-2 rounded bg-zinc-950/60 border border-zinc-800/80">
-                        <div className="text-muted-foreground text-[11px]">Tool Calls</div>
+                      <div className={`p-2 rounded border ${borderSubtle} ${bgCard}`}>
+                        <div className={`${textMuted} text-[11px]`}>Tool Calls</div>
                         <div className="font-semibold mt-0.5">
                           {b.usage?.tool_calls || 0} / {b.limits?.max_tool_calls}
                         </div>
                       </div>
-                      <div className="p-2 rounded bg-zinc-950/60 border border-zinc-800/80">
-                        <div className="text-muted-foreground text-[11px]">Timeout</div>
+                      <div className={`p-2 rounded border ${borderSubtle} ${bgCard}`}>
+                        <div className={`${textMuted} text-[11px]`}>Timeout</div>
                         <div className="font-semibold mt-0.5">
                           {(b.limits?.max_execution_timeout_ms || 30000) / 1000}s max
                         </div>
@@ -310,18 +310,18 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                     </div>
 
                     {/* Halt Reason or Actions */}
-                    <div className="mt-3 pt-2 border-t border-zinc-800/50 flex items-center justify-between">
+                    <div className={`mt-3 pt-2 border-t ${borderSubtle} flex items-center justify-between`}>
                       {b.halt_reason ? (
-                        <div className="text-xs text-rose-300 font-medium truncate max-w-[380px]">
+                        <div className="text-xs text-rose-500 font-medium truncate max-w-[380px]">
                           Reason: {b.halt_reason}
                         </div>
                       ) : (
-                        <div className="text-xs text-muted-foreground">Normal consumption pace.</div>
+                        <div className={`text-xs ${textMuted}`}>Normal consumption pace.</div>
                       )}
 
                       <button
                         onClick={() => handleResetBudget(b.budget_id)}
-                        className="text-xs text-zinc-400 hover:text-white flex items-center gap-1 font-medium px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 transition-colors"
+                        className={`text-xs flex items-center gap-1 font-medium px-2 py-1 rounded border ${borderSubtle} ${bgCard} transition-colors`}
                       >
                         <RotateCcw className="w-3 h-3" /> Reset / Top Up
                       </button>
@@ -340,15 +340,15 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               <Calculator className="w-4 h-4 text-amber-400" />
               Pre-Call Cost Estimator
             </h3>
-            <span className="text-xs text-muted-foreground">Catalog V2</span>
+            <span className={`text-xs ${textMuted}`}>Catalog V2</span>
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className={`text-xs ${textMuted}`}>
             Calculate projected model & tool execution costs before dispatching requests to external foundation models.
           </p>
 
           <form onSubmit={handleEstimate} className="space-y-3 text-xs">
             <div>
-              <label className="block text-muted-foreground mb-1">Target Model</label>
+              <label className={`block ${textMuted} mb-1`}>Target Model</label>
               <select
                 value={estForm.model_id}
                 onChange={(e) => setEstForm({ ...estForm, model_id: e.target.value })}
@@ -363,7 +363,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-muted-foreground mb-1">Estimated Input Tokens</label>
+              <label className={`block ${textMuted} mb-1`}>Estimated Input Tokens</label>
               <input
                 type="number"
                 value={estForm.input_tokens}
@@ -372,7 +372,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-muted-foreground mb-1">Estimated Output Tokens</label>
+              <label className={`block ${textMuted} mb-1`}>Estimated Output Tokens</label>
               <input
                 type="number"
                 value={estForm.output_tokens}
@@ -381,7 +381,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-muted-foreground mb-1">Tool Executions Count</label>
+              <label className={`block ${textMuted} mb-1`}>Tool Executions Count</label>
               <input
                 type="number"
                 value={estForm.tool_calls}
@@ -401,18 +401,18 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
           </form>
 
           {estimateResult && (
-            <div className="p-3.5 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2 text-xs">
+            <div className={`p-3.5 rounded-lg border ${borderSubtle} ${bgSubtle} space-y-2 text-xs`}>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Model:</span>
+                <span className={textMuted}>Model:</span>
                 <span className="font-mono font-semibold">{estimateResult.model_id}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Projected Cost:</span>
-                <span className="font-mono text-amber-400 font-bold text-sm">
+                <span className={textMuted}>Projected Cost:</span>
+                <span className="font-mono text-amber-500 font-bold text-sm">
                   ${Number(estimateResult.estimated_cost_usd ?? 0).toFixed(6)} USD
                 </span>
               </div>
-              <div className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800">
+              <div className={`text-[11px] ${textMuted} pt-1 border-t ${borderSubtle}`}>
                 Action Gate pre-checks this projected cost against remaining wallet limit prior to mutation dispatch.
               </div>
             </div>
@@ -426,14 +426,14 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
           <div className={`w-full max-w-lg rounded-xl border ${borderSubtle} ${bgCard} p-6 space-y-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold">Configure Budget Policy</h3>
-              <button onClick={() => setShowCreateModal(false)} className="text-muted-foreground hover:text-white">
+              <button onClick={() => setShowCreateModal(false)} className={`${textMuted} hover:opacity-80`}>
                 ✕
               </button>
             </div>
             <form onSubmit={handleCreateBudget} className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Scope Type</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Scope Type</label>
                   <select
                     value={createForm.scope_type}
                     onChange={(e) => setCreateForm({ ...createForm, scope_type: e.target.value as any })}
@@ -445,7 +445,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Scope Target ID</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Scope Target ID</label>
                   <input
                     type="text"
                     required
@@ -458,7 +458,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max Budget Ceiling ($)</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max Budget Ceiling ($)</label>
                   <input
                     type="number"
                     step="0.01"
@@ -473,7 +473,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max Model Calls</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max Model Calls</label>
                   <input
                     type="number"
                     min={0}
@@ -490,7 +490,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max Tool Calls</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max Tool Calls</label>
                   <input
                     type="number"
                     min={0}
@@ -503,7 +503,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max Retries</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max Retries</label>
                   <input
                     type="number"
                     min={0}
@@ -516,7 +516,7 @@ export const BudgetGuardView: React.FC<BudgetGuardViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Concurrent Runs</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Concurrent Runs</label>
                   <input
                     type="number"
                     min={1}

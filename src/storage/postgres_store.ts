@@ -648,6 +648,7 @@ export class PostgresStorageStore {
 
     state.apiKeys = apiKeysRows.rows.map((r) => {
       newKeys.apiKeys.add(String(r.key_id));
+      const parsedScopes = parseJsonValue<unknown>(r.scopes, ['*']);
       return {
         key_id: r.key_id,
         project_id: r.project_id,
@@ -656,6 +657,10 @@ export class PostgresStorageStore {
         key_hash: r.key_hash,
         created_at: toIsoOrNow(r.created_at),
         is_active: Boolean(r.is_active),
+        scopes: Array.isArray(parsedScopes) && parsedScopes.length > 0 ? parsedScopes.map(String) : ['*'],
+        ...(r.last_used_at ? { last_used_at: toIsoOrNow(r.last_used_at) } : {}),
+        ...(r.rotated_from_key_id ? { rotated_from_key_id: String(r.rotated_from_key_id) } : {}),
+        ...(r.revoked_at ? { revoked_at: toIsoOrNow(r.revoked_at) } : {}),
       };
     });
 
@@ -1165,12 +1170,17 @@ export class PostgresStorageStore {
           projectTenantMap.set(pid, keyTenant);
           nextKeys.projects.add(pid);
         }
+        const keyScopes = Array.isArray(k.scopes) && k.scopes.length > 0 ? k.scopes : ['*'];
         await tx.query(
-          `INSERT INTO cck_api_keys (key_id, project_id, tenant_id, name, key_prefix, key_hash, created_at, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8)
+          `INSERT INTO cck_api_keys (key_id, project_id, tenant_id, name, key_prefix, key_hash, created_at, is_active, scopes, last_used_at, rotated_from_key_id, revoked_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8, $9::jsonb, $10::timestamptz, $11, $12::timestamptz)
            ON CONFLICT (key_id) DO UPDATE SET
              name = EXCLUDED.name,
-             is_active = EXCLUDED.is_active`,
+             is_active = EXCLUDED.is_active,
+             scopes = EXCLUDED.scopes,
+             last_used_at = EXCLUDED.last_used_at,
+             rotated_from_key_id = EXCLUDED.rotated_from_key_id,
+             revoked_at = EXCLUDED.revoked_at`,
           [
             kid,
             pid,
@@ -1180,6 +1190,10 @@ export class PostgresStorageStore {
             String(k.key_hash),
             toIsoOrNow(k.created_at),
             Boolean(k.is_active),
+            JSON.stringify(keyScopes),
+            toIsoOrNull(k.last_used_at),
+            k.rotated_from_key_id ? String(k.rotated_from_key_id) : null,
+            toIsoOrNull(k.revoked_at),
           ]
         );
       }

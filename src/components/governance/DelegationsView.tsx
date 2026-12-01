@@ -252,24 +252,24 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Active Delegations</div>
-          <div className="text-2xl font-bold mt-1 text-emerald-400">{activeCount}</div>
-          <div className="text-xs text-muted-foreground mt-1">Verified non-expanding</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Active Delegations</div>
+          <div className="text-2xl font-bold mt-1 text-emerald-500">{activeCount}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Verified non-expanding</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Revoked / Terminated</div>
-          <div className="text-2xl font-bold mt-1 text-rose-400">{revokedCount}</div>
-          <div className="text-xs text-muted-foreground mt-1">Cascading invalidations</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Revoked / Terminated</div>
+          <div className="text-2xl font-bold mt-1 text-rose-500">{revokedCount}</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Cascading invalidations</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Max Delegation Depth</div>
-          <div className="text-2xl font-bold mt-1 text-indigo-400">{maxDepthCap} Hops</div>
-          <div className="text-xs text-muted-foreground mt-1">Hard bounded ceiling</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Max Delegation Depth</div>
+          <div className="text-2xl font-bold mt-1 text-indigo-500">{maxDepthCap} Hops</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Hard bounded ceiling</div>
         </div>
         <div className={`p-4 rounded-xl border ${borderSubtle} ${bgCard}`}>
-          <div className="text-xs text-muted-foreground uppercase font-semibold">Fail-Closed Gate</div>
-          <div className="text-2xl font-bold mt-1 text-amber-400">100% Monotonic</div>
-          <div className="text-xs text-muted-foreground mt-1">Zero bypass permission guard</div>
+          <div className={`text-xs ${textMuted} uppercase font-semibold`}>Fail-Closed Gate</div>
+          <div className="text-2xl font-bold mt-1 text-amber-500">100% Monotonic</div>
+          <div className={`text-xs ${textMuted} mt-1`}>Zero bypass permission guard</div>
         </div>
       </div>
 
@@ -279,7 +279,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
         <div className={`lg:col-span-2 rounded-xl border ${borderSubtle} ${bgCard} overflow-hidden`}>
           <div className={`p-4 border-b ${borderSubtle} flex items-center justify-between gap-4`}>
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
+              <Search className={`w-4 h-4 absolute left-3 top-2.5 ${textMuted}`} />
               <input
                 type="text"
                 placeholder="Search delegation by ID, delegator or delegatee..."
@@ -288,12 +288,12 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 className={`w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border ${borderSubtle} ${bgSubtle} focus:outline-none focus:ring-1 focus:ring-indigo-500`}
               />
             </div>
-            <span className="text-xs text-muted-foreground whitespace-nowrap">{filtered.length} records</span>
+            <span className={`text-xs ${textMuted} whitespace-nowrap`}>{filtered.length} records</span>
           </div>
 
-          <div className="divide-y divide-zinc-800 max-h-[580px] overflow-y-auto">
+          <div className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-200'} max-h-[580px] overflow-y-auto`}>
             {filtered.length === 0 ? (
-              <div className="p-8 text-center text-muted-foreground text-sm">No delegations found.</div>
+              <div className={`p-8 text-center ${textMuted} text-sm`}>No delegations found.</div>
             ) : (
               filtered.map((del) => {
                 const isSelected = selectedDel?.delegation_id === del.delegation_id;
@@ -313,11 +313,11 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         {isRoot ? (
-                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
                             ROOT (Depth 0)
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-purple-500/10 text-purple-500 border border-purple-500/20">
                             HOP {del.scope.current_depth} / {del.scope.max_depth}
                           </span>
                         )}
@@ -325,11 +325,11 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                       </div>
                       <div>
                         {del.revoked ? (
-                          <span className="flex items-center gap-1 text-xs font-medium text-rose-400">
+                          <span className="flex items-center gap-1 text-xs font-medium text-rose-500">
                             <XCircle className="w-3.5 h-3.5" /> REVOKED
                           </span>
                         ) : (
-                          <span className="flex items-center gap-1 text-xs font-medium text-emerald-400">
+                          <span className="flex items-center gap-1 text-xs font-medium text-emerald-500">
                             <CheckCircle2 className="w-3.5 h-3.5" /> ACTIVE
                           </span>
                         )}
@@ -338,26 +338,26 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
 
                     {/* Agent Flow */}
                     <div className="mt-2 flex items-center gap-2 text-xs">
-                      <span className="text-muted-foreground">Delegator:</span>
+                      <span className={textMuted}>Delegator:</span>
                       <span className="font-mono font-medium">{del.delegator_agent_id}</span>
-                      <ArrowRight className="w-3 h-3 text-muted-foreground" />
-                      <span className="text-muted-foreground">Delegatee:</span>
-                      <span className="font-mono font-medium text-indigo-400">{del.delegatee_agent_id}</span>
+                      <ArrowRight className={`w-3 h-3 ${textMuted}`} />
+                      <span className={textMuted}>Delegatee:</span>
+                      <span className="font-mono font-medium text-indigo-500">{del.delegatee_agent_id}</span>
                     </div>
 
                     {/* Scope & Spending Summary */}
                     <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                      <span className="px-2 py-0.5 rounded bg-zinc-800/60 text-zinc-300">
+                      <span className={`px-2 py-0.5 rounded border ${borderSubtle} ${bgSubtle}`}>
                         {(del.scope?.allowed_actions || []).join(', ')}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-zinc-800/60 text-zinc-400">
+                      <span className={`px-2 py-0.5 rounded border ${borderSubtle} ${bgSubtle} ${textMuted}`}>
                         Ceiling: ${del.spending_limit?.max_per_action ?? 0} / act (${del.spending_limit?.total_budget ?? 0} total)
                       </span>
                     </div>
 
                     {/* Actions Row */}
-                    <div className="mt-3 pt-2 border-t border-zinc-800/50 flex items-center justify-between text-xs">
-                      <span className="text-zinc-500 font-mono text-[11px] truncate max-w-[200px]" title={del.signature}>
+                    <div className={`mt-3 pt-2 border-t ${borderSubtle} flex items-center justify-between text-xs`}>
+                      <span className={`${textMuted} font-mono text-[11px] truncate max-w-[200px]`} title={del.signature}>
                         Sig: {del.signature ? `${del.signature.slice(0, 16)}...` : 'unsigned'}
                       </span>
                       <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
@@ -375,7 +375,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                               });
                               setShowSubModal(true);
                             }}
-                            className="text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1"
+                            className="text-indigo-500 hover:underline font-medium flex items-center gap-1"
                           >
                             <GitBranch className="w-3.5 h-3.5" /> Sub-Delegate
                           </button>
@@ -383,7 +383,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                         {!del.revoked && (
                           <button
                             onClick={() => setConfirmRevokeId(del.delegation_id)}
-                            className="text-rose-400 hover:text-rose-300 font-medium flex items-center gap-1"
+                            className="text-rose-500 hover:underline font-medium flex items-center gap-1"
                           >
                             <Trash2 className="w-3.5 h-3.5" /> Revoke
                           </button>
@@ -404,44 +404,44 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
               <ShieldCheck className="w-4 h-4 text-indigo-400" />
               Delegation Chain Audit
             </h3>
-            {verifyingChain && <span className="text-xs text-muted-foreground animate-pulse">Verifying...</span>}
+            {verifyingChain && <span className={`text-xs ${textMuted} animate-pulse`}>Verifying...</span>}
           </div>
 
           {!selectedDel ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">
+            <div className={`py-12 text-center text-sm ${textMuted}`}>
               Select a delegation to inspect its cryptographic signature, monotonic scope invariants, and full ancestor chain.
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="p-3 rounded-lg bg-zinc-900/60 border border-zinc-800 space-y-2 text-xs">
+              <div className={`p-3 rounded-lg border ${borderSubtle} ${bgSubtle} space-y-2 text-xs`}>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Selected ID:</span>
-                  <span className="font-mono font-bold text-indigo-300">{selectedDel.delegation_id}</span>
+                  <span className={textMuted}>Selected ID:</span>
+                  <span className="font-mono font-bold text-indigo-500">{selectedDel.delegation_id}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Chain Status:</span>
-                  <span className={chainResult?.valid ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                  <span className={textMuted}>Chain Status:</span>
+                  <span className={chainResult?.valid ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
                     {chainResult?.valid ? 'VALIDATED (Non-Expanding)' : 'INVALID / REVOKED'}
                   </span>
                 </div>
                 {chainResult?.failure_reason && (
-                  <div className="p-2 rounded bg-rose-500/10 border border-rose-500/20 text-rose-300">
+                  <div className="p-2 rounded bg-rose-500/10 border border-rose-500/20 text-rose-500">
                     {chainResult.failure_reason}
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Current Depth:</span>
+                  <span className={textMuted}>Current Depth:</span>
                   <span className="font-semibold">{selectedDel.scope.current_depth} / {selectedDel.scope.max_depth} max</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Valid Until:</span>
+                  <span className={textMuted}>Valid Until:</span>
                   <span className="font-mono">{new Date(selectedDel.valid_until).toLocaleDateString()}</span>
                 </div>
               </div>
 
               {/* Ancestry Chain Tree */}
               <div>
-                <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">Ancestry Resolution Tree</div>
+                <div className={`text-xs font-semibold ${textMuted} uppercase mb-2`}>Ancestry Resolution Tree</div>
                 {chainResult?.delegations && chainResult.delegations.length > 0 ? (
                   <div className="space-y-2">
                     {chainResult.delegations.map((hop, idx) => (
@@ -449,8 +449,8 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                         key={hop.delegation_id}
                         className={`p-3 rounded-lg border text-xs ${
                           hop.revoked
-                            ? 'bg-rose-950/20 border-rose-800 text-rose-300'
-                            : 'bg-zinc-900/80 border-zinc-800 text-zinc-300'
+                            ? isDark ? 'bg-rose-950/20 border-rose-800 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-800'
+                            : `${bgSubtle} ${borderSubtle}`
                         }`}
                       >
                         <div className="flex items-center justify-between font-mono font-semibold">
@@ -459,24 +459,24 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                           </span>
                           <span>{hop.revoked ? 'REVOKED' : 'VALID'}</span>
                         </div>
-                        <div className="mt-1 text-zinc-400">
+                        <div className={`mt-1 ${textMuted}`}>
                           {hop.delegator_agent_id} → {hop.delegatee_agent_id}
                         </div>
-                        <div className="mt-1 text-[11px] text-zinc-500">
+                        <div className={`mt-1 text-[11px] ${textMuted}`}>
                           Actions: {hop.scope.allowed_actions.join(', ')}
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-xs text-muted-foreground">Root delegation (no parent hops).</div>
+                  <div className={`text-xs ${textMuted}`}>Root delegation (no parent hops).</div>
                 )}
               </div>
 
               {/* Cryptographic Signature Box */}
               <div>
-                <div className="text-xs font-semibold text-muted-foreground uppercase mb-1">Root Authority Signature</div>
-                <div className="p-2.5 rounded bg-zinc-950 font-mono text-[11px] text-zinc-400 break-all border border-zinc-800">
+                <div className={`text-xs font-semibold ${textMuted} uppercase mb-1`}>Root Authority Signature</div>
+                <div className={`p-2.5 rounded font-mono text-[11px] ${textMuted} break-all border ${borderSubtle} ${bgSubtle}`}>
                   {selectedDel.signature}
                 </div>
               </div>
@@ -491,13 +491,13 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
           <div className={`w-full max-w-lg rounded-xl border ${borderSubtle} ${bgCard} p-6 space-y-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold">Issue Root Authority Delegation</h3>
-              <button onClick={() => setShowCreateModal(false)} className="text-muted-foreground hover:text-white">
+              <button onClick={() => setShowCreateModal(false)} className={`${textMuted} hover:opacity-80`}>
                 ✕
               </button>
             </div>
             <form onSubmit={handleCreateRoot} className="space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Delegator Agent ID</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Delegator Agent ID</label>
                 <input
                   type="text"
                   required
@@ -507,7 +507,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Delegatee Agent ID</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Delegatee Agent ID</label>
                 <input
                   type="text"
                   required
@@ -517,7 +517,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Allowed Actions (comma-separated)</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Allowed Actions (comma-separated)</label>
                 <input
                   type="text"
                   required
@@ -527,7 +527,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Allowed Resources (comma-separated)</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Allowed Resources (comma-separated)</label>
                 <input
                   type="text"
                   required
@@ -538,7 +538,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max Depth</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max Depth</label>
                   <input
                     type="number"
                     min={1}
@@ -549,7 +549,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Max/Action ($)</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Max/Action ($)</label>
                   <input
                     type="number"
                     value={rootForm.max_per_action}
@@ -558,7 +558,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">Total Budget ($)</label>
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>Total Budget ($)</label>
                   <input
                     type="number"
                     value={rootForm.total_budget}
@@ -596,22 +596,22 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold">Sub-Delegate Monotonic Authority</h3>
-                <p className="text-xs text-muted-foreground">
+                <p className={`text-xs ${textMuted}`}>
                   Parent: {parentForSub.delegation_id} (Depth {parentForSub.scope.current_depth} → {parentForSub.scope.current_depth + 1})
                 </p>
               </div>
-              <button onClick={() => setShowSubModal(false)} className="text-muted-foreground hover:text-white">
+              <button onClick={() => setShowSubModal(false)} className={`${textMuted} hover:opacity-80`}>
                 ✕
               </button>
             </div>
             <form onSubmit={handleCreateSub} className="space-y-3 text-sm">
-              <div className="p-3 rounded-lg bg-zinc-900 border border-zinc-800 text-xs space-y-1">
-                <div className="font-semibold text-zinc-300">Non-Expansion Ceiling Enforced:</div>
-                <div className="text-zinc-400">Parent Actions: {parentForSub.scope.allowed_actions.join(', ')}</div>
-                <div className="text-zinc-400">Parent Max/Action: ${parentForSub.spending_limit.max_per_action}</div>
+              <div className={`p-3 rounded-lg border ${borderSubtle} ${bgSubtle} text-xs space-y-1`}>
+                <div className="font-semibold">Non-Expansion Ceiling Enforced:</div>
+                <div className={textMuted}>Parent Actions: {parentForSub.scope.allowed_actions.join(', ')}</div>
+                <div className={textMuted}>Parent Max/Action: ${parentForSub.spending_limit.max_per_action}</div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">Delegatee Agent ID</label>
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>Delegatee Agent ID</label>
                 <input
                   type="text"
                   required
@@ -621,7 +621,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">
+                <label className={`block text-xs font-medium ${textMuted} mb-1`}>
                   Allowed Actions (MUST be subset of parent actions)
                 </label>
                 <input
@@ -634,7 +634,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>
                     Max/Action ($ &le; {parentForSub.spending_limit.max_per_action})
                   </label>
                   <input
@@ -646,7 +646,7 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                  <label className={`block text-xs font-medium ${textMuted} mb-1`}>
                     Total Budget ($ &le; {parentForSub.spending_limit.total_budget})
                   </label>
                   <input
@@ -684,19 +684,19 @@ export const DelegationsView: React.FC<DelegationsViewProps> = ({
       {confirmRevokeId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fadeIn">
           <div className={`w-full max-w-md rounded-xl ${bgCard} border ${borderSubtle} p-6 space-y-4 shadow-2xl`}>
-            <div className="flex items-center gap-3 text-rose-400">
+            <div className="flex items-center gap-3 text-rose-500">
               <AlertTriangle className="w-6 h-6" />
-              <h3 className="font-bold text-lg text-white">Confirm Cascading Revocation</h3>
+              <h3 className="font-bold text-lg">Confirm Cascading Revocation</h3>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Are you sure you want to trigger cascading revocation on delegation <span className="font-mono font-bold text-rose-300">{confirmRevokeId}</span>?
+            <p className={`text-sm ${textMuted} leading-relaxed`}>
+              Are you sure you want to trigger cascading revocation on delegation <span className="font-mono font-bold text-rose-500">{confirmRevokeId}</span>?
               All descendant child and grandchild delegations in this chain will be permanently invalidated.
             </p>
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setConfirmRevokeId(null)}
-                className={`px-4 py-2 rounded-lg border ${borderSubtle} text-slate-300 hover:text-white transition-colors`}
+                className={`px-4 py-2 rounded-lg border ${borderSubtle} ${textMuted} transition-colors`}
               >
                 Cancel
               </button>
