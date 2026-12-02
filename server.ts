@@ -332,17 +332,6 @@ const sanitizeAllowedOrigin = (rawOrigin: unknown, fallbackOrigin: string): stri
   return fallbackOrigin;
 };
 
-let FIREBASE_PROJECT_ID = 'intense-chimera-50z9n';
-try {
-  const fbConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(fbConfigPath)) {
-    const parsedFb = JSON.parse(fs.readFileSync(fbConfigPath, 'utf-8'));
-    if (parsedFb?.projectId) FIREBASE_PROJECT_ID = String(parsedFb.projectId);
-  }
-} catch {
-  // Fallback to default Firebase project ID
-}
-
 // Security Headers Middleware (Helmet-equivalent hardening)
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -352,13 +341,13 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   const csp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net",
+    "script-src 'self' 'unsafe-inline'",
     "worker-src 'self' blob:",
-    "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https: wss:",
-    `frame-src 'self' https://${FIREBASE_PROJECT_ID}.firebaseapp.com https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://www.google.com https://www.recaptcha.net`,
+    "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
   ].join('; ') + ';';
@@ -514,10 +503,12 @@ app.use((req, res, next) => {
 // -------------------------------------------------------------
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = process.env.CCK_DATA_FILE ? path.resolve(process.env.CCK_DATA_FILE) : path.join(DATA_DIR, 'cck_storage.json');
-const usingEphemeralHmacSecret = !isConfiguredSecret(process.env.CCK_HMAC_SECRET);
-const HMAC_SECRET = usingEphemeralHmacSecret
-  ? crypto.randomBytes(32).toString('hex')
-  : process.env.CCK_HMAC_SECRET!.trim();
+const rawHmacSecret = (process.env.CCK_HMAC_SECRET || '').trim();
+const hasExplicitHmacSecret = isConfiguredSecret(process.env.CCK_HMAC_SECRET);
+const usingEphemeralHmacSecret = !hasExplicitHmacSecret && usingEphemeralSigningSecret;
+const HMAC_SECRET = hasExplicitHmacSecret
+  ? rawHmacSecret
+  : crypto.createHmac('sha256', CCK_SIGNING_SECRET).update('cck:hmac:v1').digest('hex');
 const CCK_WEBHOOK_SECRET = isConfiguredSecret(process.env.CCK_WEBHOOK_SECRET)
   ? process.env.CCK_WEBHOOK_SECRET!.trim()
   : '';
@@ -525,17 +516,20 @@ const CCK_WEBHOOK_SECRET = isConfiguredSecret(process.env.CCK_WEBHOOK_SECRET)
 function assertProductionSecretsConfigured(): void {
   if (process.env.NODE_ENV !== 'production') return;
 
-  const missing = [
-    ['CCK_SIGNING_SECRET', process.env.CCK_SIGNING_SECRET],
-    ['CCK_HMAC_SECRET', process.env.CCK_HMAC_SECRET],
-    ['CCK_WEBHOOK_SECRET', process.env.CCK_WEBHOOK_SECRET],
-  ]
-    .filter(([, value]) => !isConfiguredSecret(value))
-    .map(([name]) => name);
+  const invalid: string[] = [];
+  if (!isConfiguredSecret(process.env.CCK_SIGNING_SECRET)) {
+    invalid.push('CCK_SIGNING_SECRET');
+  }
+  if (!isConfiguredSecret(process.env.CCK_WEBHOOK_SECRET)) {
+    invalid.push('CCK_WEBHOOK_SECRET');
+  }
+  if (rawHmacSecret.length > 0 && !hasExplicitHmacSecret) {
+    invalid.push('CCK_HMAC_SECRET');
+  }
 
-  if (missing.length > 0) {
+  if (invalid.length > 0) {
     throw new Error(
-      `PRODUCTION_SECRET_CONFIG: Required secrets are missing, placeholders, or shorter than 32 characters: ${missing.join(', ')}.`
+      `PRODUCTION_SECRET_CONFIG: Required secrets are missing, placeholders, or shorter than 32 characters: ${invalid.join(', ')}.`
     );
   }
 }
@@ -765,7 +759,7 @@ export interface UserAccountRecord {
   password_hash: string;
   role: 'admin' | 'supervisor' | 'operator' | 'developer' | 'viewer';
   tenant_id: string;
-  auth_provider: 'password' | 'firebase' | 'sandbox';
+  auth_provider: 'password' | 'supabase' | 'sandbox';
   created_at: string;
 }
 
@@ -777,7 +771,7 @@ export interface SessionRecord {
   display_name: string;
   role: 'admin' | 'supervisor' | 'operator' | 'developer' | 'viewer';
   tenant_id: string;
-  auth_provider: 'password' | 'firebase' | 'sandbox';
+  auth_provider: 'password' | 'supabase' | 'sandbox';
   created_at: string;
   expires_at: string;
   revoked?: boolean;
@@ -2240,7 +2234,7 @@ export function verifyAuditLedgerChain(): {
 }
 
 // -------------------------------------------------------------
-// Authentication, Firebase Token Verification, Sessions & RBAC Middleware
+// Authentication, Supabase Token Verification, Sessions & RBAC Middleware
 // -------------------------------------------------------------
 export type AuthRole = 'admin' | 'supervisor' | 'operator' | 'developer' | 'agent' | 'viewer';
 
@@ -2271,90 +2265,90 @@ declare global {
   }
 }
 
-const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-let cachedGoogleCerts: Record<string, string> = {};
-let cachedGoogleCertsExpiresAt = 0;
-
-async function getGooglePublicCerts(): Promise<Record<string, string>> {
-  if (Date.now() < cachedGoogleCertsExpiresAt && Object.keys(cachedGoogleCerts).length > 0) {
-    return cachedGoogleCerts;
-  }
-  const resp = await fetch(GOOGLE_CERTS_URL);
-  if (!resp.ok) {
-    throw new Error(`Unable to fetch Google x509 public certs (HTTP ${resp.status})`);
-  }
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlSec = maxAgeMatch ? Math.max(60, parseInt(maxAgeMatch[1], 10)) : 3600;
-  cachedGoogleCerts = (await resp.json()) as Record<string, string>;
-  cachedGoogleCertsExpiresAt = Date.now() + ttlSec * 1000;
-  return cachedGoogleCerts;
+export function getSupabaseAuthConfig(
+  env: Record<string, string | undefined> = process.env
+): {
+  url: string;
+  publishableKey: string;
+  serverKey: string;
+  configured: boolean;
+} {
+  const rawUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const rawPub = String(
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      env.SUPABASE_PUBLISHABLE_KEY ||
+      env.SUPABASE_ANON_KEY ||
+      env.VITE_SUPABASE_ANON_KEY ||
+      ''
+  ).trim();
+  const publishableKey = rawPub && !rawPub.startsWith('sb_secret_') ? rawPub : '';
+  const secretKey = String(
+    env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || ''
+  ).trim();
+  const validUrl = /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(rawUrl);
+  const serverKey = secretKey || publishableKey;
+  const configured = Boolean(rawUrl && validUrl && serverKey);
+  return {
+    url: validUrl ? rawUrl : '',
+    publishableKey,
+    serverKey,
+    configured,
+  };
 }
 
-function decodeBase64Url(input: string): Buffer {
-  const padded = input.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(input.length / 4) * 4, '=');
-  return Buffer.from(padded, 'base64');
-}
-
-async function verifyFirebaseIdToken(idToken: string): Promise<{
+async function verifySupabaseAccessToken(accessToken: string): Promise<{
   uid: string;
   email?: string;
   name?: string;
   emailVerified?: boolean;
 }> {
-  if (!idToken || typeof idToken !== 'string') {
-    throw new Error('Missing Firebase ID token.');
+  if (!accessToken || typeof accessToken !== 'string') {
+    throw new Error('Missing Supabase access token.');
   }
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed Firebase JWT.');
+  const trimmed = accessToken.trim();
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) {
+    throw new Error('Malformed Supabase JWT.');
   }
-  const [headerB64, payloadB64, sigB64] = parts;
-  let header: { alg?: string; kid?: string };
-  let payload: Record<string, any>;
-  try {
-    header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
-    payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
-  } catch {
-    throw new Error('Malformed Firebase JWT encoding.');
-  }
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Invalid Firebase token signature algorithm or missing kid.');
-  }
-  const certs = await getGooglePublicCerts();
-  const cert = certs[header.kid];
-  if (!cert) {
-    throw new Error('Unrecognized Firebase signing key ID.');
-  }
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-  const sigBuf = decodeBase64Url(sigB64);
-  if (!verifier.verify(cert, sigBuf)) {
-    throw new Error('Invalid Firebase token cryptographic signature.');
+  const cfg = getSupabaseAuthConfig();
+  if (!cfg.configured) {
+    const err = new Error('Supabase Auth is not configured on this server.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 503;
+    throw err;
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== FIREBASE_PROJECT_ID) {
-    throw new Error('Firebase token audience mismatch.');
+  const resp = await fetch(`${cfg.url}/auth/v1/user`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${trimmed}`,
+      apikey: cfg.serverKey,
+    },
+  });
+  if (!resp.ok) {
+    throw new Error(`Supabase rejected access token (HTTP ${resp.status}).`);
   }
-  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
-    throw new Error('Firebase token issuer mismatch.');
+  const user = (await resp.json().catch(() => null)) as Record<string, any> | null;
+  if (!user || typeof user.id !== 'string' || !user.id.trim() || user.id.length > 128) {
+    throw new Error('Supabase user payload missing valid id.');
   }
-  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
-    throw new Error('Firebase token subject missing or invalid.');
-  }
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Firebase token expired.');
-  }
-  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
-    throw new Error('Firebase token issued in the future.');
-  }
+  const meta =
+    user.user_metadata && typeof user.user_metadata === 'object'
+      ? (user.user_metadata as Record<string, unknown>)
+      : {};
   return {
-    uid: payload.sub,
-    email: typeof payload.email === 'string' ? payload.email : undefined,
-    name: typeof payload.name === 'string' ? payload.name : undefined,
-    emailVerified: Boolean(payload.email_verified),
+    uid: user.id.trim(),
+    email: typeof user.email === 'string' ? user.email : undefined,
+    name:
+      typeof meta.full_name === 'string'
+        ? meta.full_name
+        : typeof meta.name === 'string'
+          ? meta.name
+          : undefined,
+    emailVerified: Boolean(user.email_confirmed_at || meta.email_verified),
   };
 }
 
@@ -2366,7 +2360,7 @@ function issueSessionToken(user: {
   display_name: string;
   role: 'admin' | 'supervisor' | 'operator' | 'developer' | 'viewer';
   tenant_id: string;
-  auth_provider: 'password' | 'firebase' | 'sandbox';
+  auth_provider: 'password' | 'supabase' | 'sandbox';
 }): { token: string; session: SessionRecord } {
   const token = `cck_sess_${crypto.randomBytes(24).toString('hex')}`;
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
@@ -2820,6 +2814,7 @@ app.get('/api/v1/info', (_req: Request, res: Response) => {
       webhook_secret_configured: Boolean(CCK_WEBHOOK_SECRET),
       gemini_configured: isGeminiKeyConfigured(),
       postgres_configured: Boolean(pgStore),
+      supabase_auth_configured: getSupabaseAuthConfig().configured,
     },
   });
 });
@@ -2848,6 +2843,7 @@ app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), asyncHandler(async
       webhook_secret_configured: Boolean(CCK_WEBHOOK_SECRET),
       gemini_configured: isGeminiKeyConfigured(),
       postgres_configured: Boolean(pgStore),
+      supabase_auth_configured: getSupabaseAuthConfig().configured,
     },
     timestamp: new Date().toISOString(),
   });
@@ -2873,11 +2869,16 @@ app.post('/api/v1/auth/register', (req: Request, res: Response) => {
   const tenantId = `tenant_${userId}`;
   const now = new Date().toISOString();
   const safeDisplayName = String(display_name ?? displayName ?? username).trim().slice(0, 80);
+  const resolvedEmail = email
+    ? String(email).trim().toLowerCase()
+    : cleanUsername.includes('@')
+      ? cleanUsername
+      : undefined;
 
   const userRecord: UserAccountRecord = {
     user_id: userId,
     username: cleanUsername,
-    email: email ? String(email).trim() : undefined,
+    email: resolvedEmail,
     display_name: safeDisplayName,
     password_hash: hashPasswordScrypt(String(password)),
     role: 'supervisor', // Least-privilege: never self-grant admin via public signup
@@ -2928,9 +2929,13 @@ app.post('/api/v1/auth/login', (req: Request, res: Response) => {
     });
   }
 
-  const existing = (dbState.users || []).find((u) => u.username.toLowerCase() === cleanUsername);
+  const existing = (dbState.users || []).find(
+    (u) =>
+      u.username.toLowerCase() === cleanUsername ||
+      (u.email && u.email.toLowerCase() === cleanUsername)
+  );
   if (!existing || !verifyPasswordScrypt(String(password), existing.password_hash)) {
-    return res.status(401).json({ detail: 'Invalid username or password.' });
+    return res.status(401).json({ detail: 'Invalid email or password.' });
   }
 
   clearAuthRateLimit(rlKey);
@@ -2960,31 +2965,96 @@ app.post('/api/v1/auth/login', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/v1/auth/firebase-session', asyncHandler(async (req: Request, res: Response) => {
-  const { idToken } = req.body || {};
-  if (!idToken || typeof idToken !== 'string') {
+app.post('/api/v1/auth/forgot-password', asyncHandler(async (req: Request, res: Response) => {
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) || rawEmail.length > 254) {
+    return res.status(400).json({
+      error: 'INVALID_EMAIL',
+      detail: 'Please enter a valid email address.',
+    });
+  }
+
+  const clientIp = getClientIp(req);
+  if (!checkAuthRateLimit(`forgot:${clientIp}:${rawEmail}`, 5, 300_000)) {
+    return res.status(429).json({
+      error: 'AUTH_RATE_LIMIT_EXCEEDED',
+      detail: 'Too many password reset requests. Please wait 5 minutes before trying again.',
+    });
+  }
+
+  const cfg = getSupabaseAuthConfig();
+  if (cfg.configured) {
+    try {
+      await fetch(`${cfg.url}/auth/v1/recover`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: cfg.publishableKey || cfg.serverKey,
+        },
+        body: JSON.stringify({ email: rawEmail }),
+      });
+    } catch {
+      // Never reveal internal delivery state or enumerate accounts
+    }
+  }
+
+  res.json({
+    status: 'reset_requested',
+    email_delivery_configured: cfg.configured,
+    message: cfg.configured
+      ? 'If an account matches this email address, password reset instructions have been sent to your inbox.'
+      : 'Recovery request recorded. Email reset links require Supabase Auth email delivery (SUPABASE_URL & NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY); if you are signed in on another session you can update your password under Account settings, or contact your workspace supervisor.',
+  });
+}));
+
+app.get('/api/v1/auth/supabase-config', (_req: Request, res: Response) => {
+  const cfg = getSupabaseAuthConfig();
+  const hasBrowserClient = Boolean(cfg.url && cfg.publishableKey);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    configured: hasBrowserClient,
+    url: hasBrowserClient ? cfg.url : null,
+    anonKey: hasBrowserClient ? cfg.publishableKey : null,
+  });
+});
+
+app.post('/api/v1/auth/supabase-session', asyncHandler(async (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  if (!checkAuthRateLimit(`supabase:${clientIp}`, 60, 300_000)) {
+    return res.status(429).json({
+      error: 'AUTH_RATE_LIMIT_EXCEEDED',
+      detail: 'Too many Supabase authentication requests. Try again shortly.',
+    });
+  }
+
+  const { accessToken } = req.body || {};
+  if (!accessToken || typeof accessToken !== 'string') {
     return res.status(401).json({
-      error: 'INVALID_FIREBASE_TOKEN',
-      detail: 'Verified Firebase idToken is required.',
+      error: 'INVALID_SUPABASE_TOKEN',
+      detail: 'Verified Supabase accessToken is required.',
     });
   }
 
   let decoded: { uid: string; email?: string; name?: string; emailVerified?: boolean };
   try {
-    decoded = await verifyFirebaseIdToken(idToken);
+    decoded = await verifySupabaseAccessToken(accessToken);
   } catch (err) {
-    return res.status(401).json({
-      error: 'INVALID_FIREBASE_TOKEN',
-      detail: err instanceof Error ? err.message : 'Firebase token verification failed.',
+    const statusCode =
+      typeof err === 'object' && err !== null && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+        ? (err as { statusCode: number }).statusCode
+        : 401;
+    return res.status(statusCode).json({
+      error: statusCode === 503 ? 'SUPABASE_AUTH_NOT_CONFIGURED' : 'INVALID_SUPABASE_TOKEN',
+      detail: err instanceof Error ? err.message : 'Supabase token verification failed.',
     });
   }
 
   const safeUid = decoded.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   const derivedUserId = `usr-${safeUid.slice(0, 16)}`;
   const existingUser =
-    dbState.users.find((u) => u.user_id === derivedUserId && u.auth_provider === 'firebase') ||
+    dbState.users.find((u) => u.user_id === derivedUserId && u.auth_provider === 'supabase') ||
     (decoded.email && decoded.emailVerified
-      ? dbState.users.find((u) => u.email?.toLowerCase() === decoded.email!.toLowerCase() && u.auth_provider === 'firebase')
+      ? dbState.users.find((u) => u.email?.toLowerCase() === decoded.email!.toLowerCase() && u.auth_provider === 'supabase')
       : undefined);
 
   const tenantId = existingUser?.tenant_id || `tenant_${safeUid}`;
@@ -3000,7 +3070,7 @@ app.post('/api/v1/auth/firebase-session', asyncHandler(async (req: Request, res:
       password_hash: '',
       role: resolvedRole,
       tenant_id: tenantId,
-      auth_provider: 'firebase',
+      auth_provider: 'supabase',
       created_at: new Date().toISOString(),
     });
   }
@@ -3013,8 +3083,8 @@ app.post('/api/v1/auth/firebase-session', asyncHandler(async (req: Request, res:
     email: decoded.email || existingUser?.email || undefined,
     display_name: label,
     role: resolvedRole, // Never trust client-supplied role
-    tenant_id: tenantId, // Derived strictly from verified Firebase UID & server user record
-    auth_provider: 'firebase' as const,
+    tenant_id: tenantId, // Derived strictly from verified Supabase user ID & server user record
+    auth_provider: 'supabase' as const,
   };
   const { token } = issueSessionToken(userPayload);
 

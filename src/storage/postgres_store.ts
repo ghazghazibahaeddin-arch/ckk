@@ -573,7 +573,7 @@ export class PostgresStorageStore {
         password_hash: r.password_hash,
         role: r.role,
         tenant_id: r.tenant_id,
-        auth_provider: r.auth_provider,
+        auth_provider: r.auth_provider === 'firebase' ? 'supabase' : r.auth_provider,
         created_at: toIsoOrNow(r.created_at),
       };
     });
@@ -588,7 +588,7 @@ export class PostgresStorageStore {
         display_name: r.display_name,
         role: r.role,
         tenant_id: r.tenant_id,
-        auth_provider: r.auth_provider,
+        auth_provider: r.auth_provider === 'firebase' ? 'supabase' : r.auth_provider,
         created_at: toIsoOrNow(r.created_at),
         expires_at: toIsoOrNow(r.expires_at),
         revoked: Boolean(r.revoked),

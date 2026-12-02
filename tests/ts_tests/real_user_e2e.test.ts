@@ -104,10 +104,10 @@ describe('CCK Real-User Auth, Tenant Isolation & Live Agent E2E Suite', () => {
     assert.equal(data.user.password_hash, undefined);
   });
 
-  test('3. Isolated Sandbox & Firebase Session Provisioning + Workspace Sync', async () => {
+  test('3. Isolated Sandbox & Supabase Session Provisioning + Workspace Sync', async () => {
     const sandboxUid = `sandbox_${ts}`;
-    // Unverified/unsigned firebase-session payload without cryptographic Google RS256 idToken must fail-closed with 401
-    const unverifiedFbRes = await fetch(`${BASE_URL}/api/v1/auth/firebase-session`, {
+    // Unverified/unsigned supabase-session payload without valid Supabase accessToken must fail-closed with 401
+    const unverifiedSbRes = await fetch(`${BASE_URL}/api/v1/auth/supabase-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -115,7 +115,7 @@ describe('CCK Real-User Auth, Tenant Isolation & Live Agent E2E Suite', () => {
         displayName: 'Fake Unsigned User',
       }),
     });
-    assert.equal(unverifiedFbRes.status, 401);
+    assert.equal(unverifiedSbRes.status, 401);
 
     // Sandbox provisioning runs via dedicated /api/v1/auth/sandbox endpoint
     const res = await fetch(`${BASE_URL}/api/v1/auth/sandbox`, {
@@ -153,7 +153,7 @@ describe('CCK Real-User Auth, Tenant Isolation & Live Agent E2E Suite', () => {
             project_id: `proj-synced-${ts}`,
             name: 'Synced Cloud Workspace',
             tenant_id: tenantA,
-            description: 'Restored from user Firestore',
+            description: 'Restored from Supabase workspace sync',
             connectors: ['in_memory_sandbox'],
             rate_limit_per_minute: 500,
             active_agents: 1,

@@ -296,13 +296,9 @@ export function buildPgPoolConfig(
   }
 
   if (effectiveSslRequired) {
-    if (options.caCert) {
-      poolConfig.ssl = { rejectUnauthorized: true, ca: options.caCert };
-    } else if (sslNoVerifyByUrl || options.sslRejectUnauthorized === false) {
-      poolConfig.ssl = { rejectUnauthorized: false };
-    } else {
-      poolConfig.ssl = { rejectUnauthorized: options.sslRejectUnauthorized ?? true };
-    }
+    poolConfig.ssl = options.caCert
+      ? { rejectUnauthorized: true, ca: options.caCert }
+      : { rejectUnauthorized: true };
   } else {
     poolConfig.ssl = false;
   }

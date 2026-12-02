@@ -17,7 +17,6 @@ import {
   Key,
 } from 'lucide-react';
 import type { AgentItem } from '../App';
-import { saveDecisionReceipt } from '../firebase';
 
 interface AgentPlaygroundModalProps {
   agent: AgentItem | null;
@@ -227,17 +226,6 @@ export function AgentPlaygroundModal({
         return;
       }
       setExecutionResult(data);
-
-      // Dual Firestore persistence
-      if (data.receipt_id) {
-        saveDecisionReceipt(data.receipt_id, {
-          ...(data.receipt || data),
-          receipt_id: data.receipt_id,
-          agent_id: agent.agent_id,
-          project_id: activeProjectId,
-          tenant_id: currentUser.tenantId,
-        }).catch(() => {});
-      }
 
       onEvaluated?.();
     } catch (err: any) {

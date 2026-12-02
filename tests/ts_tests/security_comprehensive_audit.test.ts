@@ -110,14 +110,27 @@ describe('CCK Comprehensive Security, Reliability & Multi-Tenant Audit Suite', (
     }
   });
 
-  test('SEC-02: Session & Auth Hardening — Firebase RS256 enforcement, Sandbox isolation, Logout revocation & Login rate limit (429)', async () => {
-    // 1. Forged / unsigned firebase-session fails closed with 401
-    const fbRes = await fetch(`${BASE_URL}/api/v1/auth/firebase-session`, {
+  test('SEC-02: Session & Auth Hardening — Supabase fail-closed enforcement, Sandbox isolation, Logout revocation & Login rate limit (429)', async () => {
+    // 1. Forged / malformed supabase-session fails closed with 401; legacy firebase-session endpoint is removed (404)
+    const sbAuthRes = await fetch(`${BASE_URL}/api/v1/auth/supabase-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken: 'not.a.real.firebase.jwt', uid: 'fake-uid' }),
+      body: JSON.stringify({ accessToken: 'not.a.real.supabase.jwt', uid: 'fake-uid' }),
     });
-    assert.equal(fbRes.status, 401);
+    assert.equal(sbAuthRes.status, 401);
+
+    const legacyFbRes = await fetch(`${BASE_URL}/api/v1/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: 'not.a.real.jwt' }),
+    });
+    assert.equal(legacyFbRes.status, 404);
+
+    const cfgRes = await fetch(`${BASE_URL}/api/v1/auth/supabase-config`);
+    assert.equal(cfgRes.status, 200);
+    const cfgBody = await cfgRes.json();
+    assert.equal('secretKey' in cfgBody, false);
+    assert.equal('dbUrl' in cfgBody, false);
 
     // 2. Sandbox mints isolated tenant_sandbox_* token cleanly
     const sbRes = await fetch(`${BASE_URL}/api/v1/auth/sandbox`, {
@@ -162,6 +175,64 @@ describe('CCK Comprehensive Security, Reliability & Multi-Tenant Audit Suite', (
       }
     }
     assert.equal(saw429, true, 'Repeated failed logins must trigger HTTP 429 rate limit');
+
+    // 5. Email-only registration + email login roundtrip
+    const emailAddr = `email_audit_${Date.now()}@example.com`;
+    const emailPass = 'SecureEmailPass123!';
+    const emailRegRes = await fetch(`${BASE_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: emailAddr,
+        email: emailAddr,
+        password: emailPass,
+        displayName: 'Email Audit User',
+      }),
+    });
+    assert.equal(emailRegRes.status, 201);
+    const emailRegData = await emailRegRes.json();
+    assert.equal(emailRegData.user?.email, emailAddr);
+
+    const emailLoginRes = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: emailAddr, password: emailPass }),
+    });
+    assert.equal(emailLoginRes.status, 200);
+
+    // 6. Forgot-password validation, non-enumerating 200, zero token leakage, and 429 rate limiting
+    const badForgotRes = await fetch(`${BASE_URL}/api/v1/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email' }),
+    });
+    assert.equal(badForgotRes.status, 400);
+
+    const unknownEmail = `nonexistent_${Date.now()}@example.com`;
+    const okForgotRes = await fetch(`${BASE_URL}/api/v1/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: unknownEmail }),
+    });
+    assert.equal(okForgotRes.status, 200);
+    const okForgotBody = await okForgotRes.json();
+    assert.equal(okForgotBody.status, 'reset_requested');
+    assert.equal('token' in okForgotBody, false);
+    assert.equal('reset_token' in okForgotBody, false);
+
+    let forgot429 = false;
+    for (let i = 0; i < 7; i++) {
+      const rlForgotRes = await fetch(`${BASE_URL}/api/v1/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: unknownEmail }),
+      });
+      if (rlForgotRes.status === 429) {
+        forgot429 = true;
+        break;
+      }
+    }
+    assert.equal(forgot429, true, 'Repeated forgot-password attempts must trigger HTTP 429 rate limit');
   });
 
   test('SEC-03: Real RBAC Matrix — Viewer blocked on writes, Operator blocked on Supervisor endpoints even with spoofed headers', async () => {

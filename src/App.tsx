@@ -41,6 +41,7 @@ import {
   GitBranch,
   Shield,
   Eye,
+  EyeOff,
   Code,
   FileText,
   ChevronDown,
@@ -52,6 +53,7 @@ import {
   FileCheck,
   WifiOff,
   Gauge,
+  ArrowLeft,
   ArrowRight,
   Bot,
   GitMerge,
@@ -72,18 +74,11 @@ import {
   type SdkProbeState,
 } from './components/ConnectAgentHubView';
 import {
-  signInWithGoogle,
-  signOutUser,
-  subscribeToAuth,
-  syncUserProfile,
-  saveUserProject,
-  saveUserAgent,
-  deleteUserAgentDoc,
-  saveDecisionReceipt,
-  loadUserWorkspaceFromFirestore,
-  testFirestoreConnection,
-  formatFirebaseAuthError,
-} from './firebase';
+  subscribeToSupabaseAuth,
+  updateSupabasePassword,
+  signOutSupabase,
+  formatSupabaseAuthError,
+} from './supabase';
 import { ContractsView } from './components/assurance/ContractsView';
 import { ConflictsView } from './components/assurance/ConflictsView';
 import { MandatesView } from './components/assurance/MandatesView';
@@ -435,7 +430,7 @@ export default function App() {
     role: string;
     tenantId: string;
     sessionToken?: string;
-    authProvider?: 'google' | 'password' | 'sandbox';
+    authProvider?: 'supabase' | 'password' | 'sandbox';
   }>({
     userId: '',
     username: '',
@@ -446,12 +441,26 @@ export default function App() {
     authProvider: 'password',
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
   const [authForm, setAuthForm] = useState({
     username: '',
     password: '',
     displayName: '',
   });
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSending, setForgotSending] = useState(false);
+  const [forgotSentMessage, setForgotSentMessage] = useState<string | null>(null);
+  const [resetPasswordForm, setResetPasswordForm] = useState({
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [pendingRecoveryAccessToken, setPendingRecoveryAccessToken] = useState<string | null>(null);
   const [profileEmail, setProfileEmail] = useState('');
   const [profileDisplayName, setProfileDisplayName] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
@@ -467,6 +476,7 @@ export default function App() {
     role: string;
     is_current_user: boolean;
   }>>([]);
+  const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<string | null>(null);
 
   // Projects State
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -762,7 +772,6 @@ export default function App() {
             const newProj = await createRes.json();
             setProjects([newProj]);
             setActiveProjectId(newProj.project_id);
-            saveUserProject(newProj.project_id, newProj).catch(() => {});
             return;
           }
         }
@@ -1023,90 +1032,61 @@ export default function App() {
   }, [authFetch]);
 
   // -----------------------------------------------------------
-  // Firebase & Local Real User Auth Session Initialization
+  // Supabase Auth & Local Real User Auth Session Initialization
   // -----------------------------------------------------------
   useEffect(() => {
     let active = true;
-    void testFirestoreConnection();
 
-    const syncWorkspaceWithToken = async (
-      token: string,
-      tenantId: string,
-      workspaceDocs?: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] }
-    ) => {
-      if (!token || !tenantId) return;
-      try {
-        await fetch('/api/v1/workspace/sync', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'CCK-Console',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            tenant_id: tenantId,
-            projects: workspaceDocs?.projects || [],
-            agents: workspaceDocs?.agents || [],
-          }),
-        });
-      } catch (err) {
-        console.warn('Workspace sync fallback:', err);
-      }
-    };
-
-    const unsubscribe = subscribeToAuth(async (fbUser) => {
+    const unsubscribe = subscribeToSupabaseAuth(async (accessToken, event) => {
       if (!active) return;
       // Scrub any legacy localStorage session tokens from earlier builds
       localStorage.removeItem('cck_user_session');
 
-      if (fbUser) {
-        let workspaceDocs: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] } = {
-          projects: [],
-          agents: [],
-        };
-        try {
-          await syncUserProfile(fbUser);
-          const loaded = await loadUserWorkspaceFromFirestore(fbUser.uid);
-          workspaceDocs = { projects: loaded.projects, agents: loaded.agents };
-        } catch (err) {
-          console.warn('Firestore profile/workspace load fallback:', err);
-        }
+      if (accessToken && event === 'PASSWORD_RECOVERY') {
+        setPendingRecoveryAccessToken(accessToken);
+        setAuthMode('reset');
+        setAuthError(null);
+        setIsAuthenticated(false);
+        setAuthReady(true);
+        return;
+      }
 
+      if (accessToken) {
         try {
-          const idToken = await fbUser.getIdToken();
-          const sessRes = await fetch('/api/v1/auth/firebase-session', {
+          const sessRes = await fetch('/api/v1/auth/supabase-session', {
             method: 'POST',
             credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
               'X-Requested-With': 'CCK-Console',
             },
-            body: JSON.stringify({ idToken }),
+            body: JSON.stringify({ accessToken }),
           });
           if (!sessRes.ok) {
-            throw new Error('Firebase session exchange failed.');
+            throw new Error('Supabase session exchange failed.');
           }
           const sessData = await sessRes.json();
           const token = String(sessData.token || '');
           const srvUser = sessData.user || {};
           const nextUser = {
-            userId: String(srvUser.user_id || fbUser.uid),
-            username: String(srvUser.username || fbUser.email || fbUser.uid),
-            displayName: String(srvUser.display_name || fbUser.displayName || fbUser.email?.split('@')[0] || 'CCK Engineer'),
+            userId: String(srvUser.user_id || ''),
+            username: String(srvUser.username || srvUser.email || srvUser.user_id || ''),
+            displayName: String(srvUser.display_name || srvUser.username || 'CCK Engineer'),
             role: String(srvUser.role || 'supervisor'),
-            tenantId: String(srvUser.tenant_id || `tenant_${fbUser.uid}`),
+            tenantId: String(srvUser.tenant_id || ''),
             sessionToken: token,
-            authProvider: 'google' as const,
+            authProvider: 'supabase' as const,
           };
-          await syncWorkspaceWithToken(token, nextUser.tenantId, workspaceDocs);
+          if (typeof window !== 'undefined' && (window.location.hash.includes('access_token=') || window.location.search.includes('code='))) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          }
           if (!active) return;
           setCurrentUser(nextUser);
           setIsAuthenticated(true);
           setAuthReady(true);
           return;
         } catch (err) {
-          console.warn('Failed to exchange Firebase token for CCK session:', err);
+          console.warn('Failed to exchange Supabase token for CCK session:', err);
           if (active) {
             setIsAuthenticated(false);
             setAuthReady(true);
@@ -1115,7 +1095,7 @@ export default function App() {
         }
       }
 
-      // Restore password / sandbox session via an HttpOnly cookie without an anonymous 401.
+      // Restore password / sandbox / supabase session via an HttpOnly cookie without an anonymous 401.
       try {
         const meRes = await fetch('/api/v1/auth/session', {
           credentials: 'include',
@@ -1125,6 +1105,12 @@ export default function App() {
           const meData = await meRes.json();
           const srvUser = meData.user || {};
           if (meData.authenticated && srvUser.user_id && srvUser.tenant_id) {
+            const restoredProvider: 'supabase' | 'sandbox' | 'password' =
+              String(srvUser.tenant_id).startsWith('tenant_sandbox_')
+                ? 'sandbox'
+                : srvUser.auth_provider === 'supabase'
+                  ? 'supabase'
+                  : 'password';
             const restoredUser = {
               userId: String(srvUser.user_id),
               username: String(srvUser.username || srvUser.user_id),
@@ -1132,7 +1118,7 @@ export default function App() {
               role: String(srvUser.role || 'supervisor'),
               tenantId: String(srvUser.tenant_id),
               sessionToken: '',
-              authProvider: (String(srvUser.tenant_id).startsWith('tenant_sandbox_') ? 'sandbox' : 'password') as 'sandbox' | 'password',
+              authProvider: restoredProvider,
             };
             if (!active) return;
             setCurrentUser(restoredUser);
@@ -1318,16 +1304,6 @@ export default function App() {
           actionId: data.action_id,
         });
 
-        if (data.receipt_id) {
-          saveDecisionReceipt(data.receipt_id, {
-            ...(data.receipt || data),
-            receipt_id: data.receipt_id,
-            agent_id: 'agt-dashboard-user',
-            project_id: activeProjectId,
-            tenant_id: currentUser.tenantId,
-          }).catch(() => {});
-        }
-
         if (data.decision === 'REQUIRE_APPROVAL') {
           fetchApprovals();
         }
@@ -1484,7 +1460,6 @@ export default function App() {
         const creds = created.credentials || null;
 
         setAgents((prev) => [agentObj, ...prev.filter((a) => a.agent_id !== agentObj.agent_id)]);
-        saveUserAgent(agentObj.agent_id, agentObj as unknown as Record<string, unknown>).catch(() => {});
         setRegisteredAgent(agentObj);
         setAgentCredentials(creds);
         setIntegrationFramework((newAgentForm.framework as any) || 'langgraph');
@@ -1530,7 +1505,6 @@ export default function App() {
         };
         setRegisteredAgent(updatedAgent);
         setAgents((prev) => prev.map((a) => (a.agent_id === updatedAgent.agent_id ? updatedAgent : a)));
-        saveUserAgent(updatedAgent.agent_id, updatedAgent as unknown as Record<string, unknown>).catch(() => {});
         showNotification(`Agent connection verified! Status is now CONNECTED.`, 'success');
         fetchStatus();
       } else {
@@ -1542,88 +1516,6 @@ export default function App() {
       showNotification('Network error during heartbeat verification', 'error');
     } finally {
       setVerifyingHeartbeat(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    if (authLoading) return;
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      const user = await signInWithGoogle();
-      if (!user) {
-        showNotification('Google sign-in was cancelled.', 'info');
-        return;
-      }
-      let workspaceDocs: { projects: Record<string, unknown>[]; agents: Record<string, unknown>[] } = {
-        projects: [],
-        agents: [],
-      };
-      try {
-        await syncUserProfile(user);
-        const loaded = await loadUserWorkspaceFromFirestore(user.uid);
-        workspaceDocs = { projects: loaded.projects, agents: loaded.agents };
-      } catch {
-        // Non-fatal fallback
-      }
-
-      const idToken = await user.getIdToken();
-      const sessRes = await fetch('/api/v1/auth/firebase-session', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'CCK-Console',
-        },
-        body: JSON.stringify({ idToken }),
-      });
-      const sessData = await sessRes.json().catch(() => ({}));
-      if (!sessRes.ok || !sessData.token) {
-        throw new Error(sessData.detail || 'Could not authenticate Google session with CCK server');
-      }
-      const token = String(sessData.token);
-      const srvUser = sessData.user || {};
-      const nextUser = {
-        userId: String(srvUser.user_id || user.uid),
-        username: String(srvUser.username || user.email || user.uid),
-        displayName: String(srvUser.display_name || user.displayName || user.email || 'CCK Engineer'),
-        role: String(srvUser.role || 'supervisor'),
-        tenantId: String(srvUser.tenant_id || `tenant_${user.uid}`),
-        sessionToken: token,
-        authProvider: 'google' as const,
-      };
-
-      await fetch('/api/v1/workspace/sync', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'CCK-Console',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          tenant_id: nextUser.tenantId,
-          projects: workspaceDocs.projects,
-          agents: workspaceDocs.agents,
-        }),
-      }).catch(() => {});
-
-      localStorage.removeItem('cck_user_session');
-      setCurrentUser(nextUser);
-      setIsAuthenticated(true);
-      setShowAuthModal(false);
-      showNotification(`Signed in as ${nextUser.displayName}`, 'success');
-    } catch (err: unknown) {
-      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        showNotification('Google sign-in was cancelled.', 'info');
-        return;
-      }
-      const msg = formatFirebaseAuthError(err);
-      setAuthError(msg);
-      showNotification(msg, 'error');
-    } finally {
-      setAuthLoading(false);
     }
   };
 
@@ -1684,7 +1576,7 @@ export default function App() {
           ...(currentUser.sessionToken ? { Authorization: `Bearer ${currentUser.sessionToken}` } : {}),
         },
       }).catch(() => {});
-      await signOutUser().catch(() => {});
+      await signOutSupabase().catch(() => {});
       localStorage.removeItem('cck_user_session');
       setCurrentUser({
         userId: '',
@@ -1720,16 +1612,6 @@ export default function App() {
           `Action evaluated for ${agent.name}: Verdict = ${result.verdict} (${result.reason})`,
           result.verdict === 'ALLOW' ? 'success' : 'error'
         );
-        if (result.receipt_id) {
-          saveDecisionReceipt(result.receipt_id, {
-            receipt_id: result.receipt_id,
-            agent_id: agent.agent_id,
-            project_id: agent.project_id || activeProjectId,
-            tenant_id: currentUser.tenantId,
-            status: result.verdict,
-            verdict: { decision: result.verdict, reasoning: result.reason },
-          }).catch(() => {});
-        }
         fetchAgents();
         fetchAudits();
         fetchReceipts();
@@ -1776,7 +1658,6 @@ export default function App() {
       const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
       if (res.ok) {
         setAgents((prev) => prev.filter((a) => a.agent_id !== agentId));
-        deleteUserAgentDoc(agentId).catch(() => {});
         showNotification('Agent permanently deleted and resources purged.', 'info');
         fetchStatus();
       } else {
@@ -1886,7 +1767,6 @@ export default function App() {
         const created = await res.json();
         setProjects((prev) => [created, ...prev]);
         setActiveProjectId(created.project_id);
-        saveUserProject(created.project_id, created).catch(() => {});
         setShowNewProjectModal(false);
         setNewProjectName('');
         setNewProjectDesc('');
@@ -2044,9 +1924,11 @@ export default function App() {
   // -----------------------------------------------------------
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authMode !== 'login' && authMode !== 'register') return;
     setAuthLoading(true);
     setAuthError(null);
     const endpoint = authMode === 'login' ? '/api/v1/auth/login' : '/api/v1/auth/register';
+    const normalizedEmail = authForm.username.trim().toLowerCase();
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -2055,7 +1937,12 @@ export default function App() {
           'Content-Type': 'application/json',
           'X-Requested-With': 'CCK-Console',
         },
-        body: JSON.stringify(authForm),
+        body: JSON.stringify({
+          username: normalizedEmail,
+          email: normalizedEmail,
+          password: authForm.password,
+          displayName: authForm.displayName,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.user && data.token) {
@@ -2073,6 +1960,7 @@ export default function App() {
         setCurrentUser(nextUser);
         setIsAuthenticated(true);
         setShowAuthModal(false);
+        setShowAuthPassword(false);
         setAuthForm({ username: '', password: '', displayName: '' });
         showNotification(`Welcome back, ${nextUser.displayName}!`, 'success');
       } else {
@@ -2086,6 +1974,107 @@ export default function App() {
       showNotification(msg, 'error');
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotSending(true);
+    setAuthError(null);
+    setForgotSentMessage(null);
+    const normalizedEmail = forgotEmail.trim().toLowerCase();
+    try {
+      const res = await fetch('/api/v1/auth/forgot-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CCK-Console',
+        },
+        body: JSON.stringify({ email: normalizedEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.detail || data.error || 'Unable to process password reset request.';
+        setAuthError(msg);
+        showNotification(msg, 'error');
+        return;
+      }
+      const msg =
+        String(data.message || '') ||
+        'If an account matches this email address, password reset instructions have been sent.';
+      setForgotSentMessage(msg);
+      showNotification('Password reset request submitted.', 'info');
+    } catch {
+      const msg = 'Unable to connect to authentication server';
+      setAuthError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setForgotSending(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (resetPasswordForm.newPassword.length < 8) {
+      setAuthError('New password must be at least 8 characters.');
+      return;
+    }
+    if (resetPasswordForm.newPassword !== resetPasswordForm.confirmPassword) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setResettingPassword(true);
+    try {
+      const refreshedAccessToken = await updateSupabasePassword(resetPasswordForm.newPassword);
+      const tokenForExchange = refreshedAccessToken || pendingRecoveryAccessToken;
+      if (tokenForExchange) {
+        const sessRes = await fetch('/api/v1/auth/supabase-session', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'CCK-Console',
+          },
+          body: JSON.stringify({ accessToken: tokenForExchange }),
+        });
+        if (sessRes.ok) {
+          const sessData = await sessRes.json();
+          const srvUser = sessData.user || {};
+          if (typeof window !== 'undefined' && (window.location.hash.includes('access_token=') || window.location.search.includes('code='))) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          }
+          resetTenantWorkspaceState();
+          setCurrentUser({
+            userId: String(srvUser.user_id || ''),
+            username: String(srvUser.username || srvUser.email || srvUser.user_id || ''),
+            displayName: String(srvUser.display_name || srvUser.username || 'CCK Engineer'),
+            role: String(srvUser.role || 'supervisor'),
+            tenantId: String(srvUser.tenant_id || ''),
+            sessionToken: String(sessData.token || ''),
+            authProvider: 'supabase',
+          });
+          setResetPasswordForm({ newPassword: '', confirmPassword: '' });
+          setShowResetPassword(false);
+          setShowResetConfirmPassword(false);
+          setPendingRecoveryAccessToken(null);
+          setAuthMode('login');
+          setIsAuthenticated(true);
+          showNotification('Password updated and workspace session activated.', 'success');
+          return;
+        }
+      }
+      setResetPasswordForm({ newPassword: '', confirmPassword: '' });
+      setPendingRecoveryAccessToken(null);
+      setAuthMode('login');
+      showNotification('Password updated. Please sign in with your new password.', 'success');
+    } catch (err: unknown) {
+      const msg = formatSupabaseAuthError(err);
+      setAuthError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -2157,13 +2146,17 @@ export default function App() {
   };
 
   const handleRemoveMember = async (userId: string) => {
-    if (!window.confirm('Remove this member from the organization? Their sessions will be revoked.')) return;
+    if (confirmRemoveMemberId !== userId) {
+      setConfirmRemoveMemberId(userId);
+      return;
+    }
     try {
       const res = await authFetch(`/api/v1/auth/members/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || data.error || 'Failed to remove member');
+      setConfirmRemoveMemberId(null);
       await handleLoadAccountProfile();
       showNotification('Member removed and sessions revoked.', 'success');
     } catch (err: any) {
@@ -2185,6 +2178,8 @@ export default function App() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || data.error || 'Failed to change password');
       setPasswordChange({ currentPassword: '', newPassword: '' });
+      setShowCurrentPassword(false);
+      setShowNewPassword(false);
       await handleSignOutUser();
       showNotification('Password changed. All sessions were revoked; sign in again.', 'success');
     } catch (err: any) {
@@ -2411,49 +2406,63 @@ export default function App() {
             </div>
 
             <div className="text-[11px] font-mono text-slate-400 pt-4 border-t border-slate-800/80">
-              Tenant Isolation • Scrypt + TimingSafe • Optional Firestore Sync
+              Tenant Isolation • Scrypt + TimingSafe • Supabase Auth &amp; PostgreSQL
             </div>
           </div>
 
           {/* Right Auth Form Panel */}
           <div className="lg:col-span-3 p-7 space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-bold text-white">
-                  {authMode === 'login' ? 'Sign In to Your Account' : 'Create a New Account'}
+                  {authMode === 'login'
+                    ? 'Sign In to Your Account'
+                    : authMode === 'register'
+                    ? 'Create a New Account'
+                    : authMode === 'forgot'
+                    ? 'Reset Your Password'
+                    : 'Set New Password'}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {authMode === 'login'
-                    ? 'Sign in to access your agents, projects, and Action Gate.'
-                    : 'Create an isolated tenant workspace for your AI agents.'}
+                    ? 'Sign in with your email and password to access your Action Gate.'
+                    : authMode === 'register'
+                    ? 'Create an isolated tenant workspace for your AI agents.'
+                    : authMode === 'forgot'
+                    ? 'Enter your email address to receive password recovery instructions.'
+                    : 'Choose a new password for your CCK workspace account.'}
                 </p>
               </div>
-              <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setAuthError(null);
-                  }}
-                  className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
-                    authMode === 'login' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('register');
-                    setAuthError(null);
-                  }}
-                  className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
-                    authMode === 'register' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Create Account
-                </button>
-              </div>
+              {(authMode === 'login' || authMode === 'register') && (
+                <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setAuthError(null);
+                      setForgotSentMessage(null);
+                    }}
+                    className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
+                      authMode === 'login' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register');
+                      setAuthError(null);
+                      setForgotSentMessage(null);
+                    }}
+                    className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
+                      authMode === 'register' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+              )}
             </div>
 
             {storageUnavailableDetail && (
@@ -2475,83 +2484,216 @@ export default function App() {
               </div>
             )}
 
-            {/* Google Sign-In */}
-            <button
-              type="button"
-              disabled={authLoading}
-              onClick={handleGoogleSignIn}
-              className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-100 font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-sm transition-colors disabled:opacity-50"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-              </svg>
-              <span>Continue with Google (Optional Firestore Workspace Sync)</span>
-            </button>
+            {(authMode === 'login' || authMode === 'register') && (
+              <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-xs">
+                {authMode === 'register' && (
+                  <div>
+                    <label className="block font-medium mb-1 text-slate-300">Display Name</label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="name"
+                      placeholder="e.g. Sara Al-Mansoor"
+                      value={authForm.displayName}
+                      onChange={(e) => setAuthForm({ ...authForm, displayName: e.target.value })}
+                      className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 focus:outline-hidden focus:border-cyan-500"
+                    />
+                  </div>
+                )}
 
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-slate-800" />
-              </div>
-              <div className="relative flex justify-center text-[10px] uppercase font-mono">
-                <span className="bg-slate-900 px-2.5 text-slate-500">Or email &amp; password</span>
-              </div>
-            </div>
-
-            <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
-              {authMode === 'register' && (
                 <div>
-                  <label className="block font-medium mb-1 text-slate-300">Display Name</label>
+                  <label className="block font-medium mb-1 text-slate-300">Email</label>
                   <input
-                    type="text"
+                    type="email"
                     required
-                    placeholder="e.g. Sara Al-Mansoor"
-                    value={authForm.displayName}
-                    onChange={(e) => setAuthForm({ ...authForm, displayName: e.target.value })}
-                    className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 focus:outline-hidden focus:border-cyan-500"
+                    autoComplete="email"
+                    placeholder="name@company.com"
+                    value={authForm.username}
+                    onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
+                    className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
                   />
                 </div>
-              )}
 
-              <div>
-                <label className="block font-medium mb-1 text-slate-300">Email or Username</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="name@company.com"
-                  value={authForm.username}
-                  onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
-                  className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
-                />
-              </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-medium text-slate-300">
+                      {authMode === 'register' ? 'Password (min 6 chars)' : 'Password'}
+                    </label>
+                    {authMode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('forgot');
+                          setAuthError(null);
+                          setForgotSentMessage(null);
+                          setForgotEmail(authForm.username.includes('@') ? authForm.username : '');
+                        }}
+                        className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showAuthPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                      placeholder="••••••••"
+                      value={authForm.password}
+                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                      className="w-full px-3 py-2.5 pr-10 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAuthPassword((prev) => !prev)}
+                      aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                      aria-pressed={showAuthPassword}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-200 transition-colors"
+                    >
+                      {showAuthPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
 
-              <div>
-                <label className="block font-medium mb-1 text-slate-300">Password (min 6 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  placeholder="••••••••"
-                  value={authForm.password}
-                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                  className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
-                />
-              </div>
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all disabled:opacity-50"
+                >
+                  {authLoading
+                    ? 'Verifying...'
+                    : authMode === 'login'
+                    ? 'Sign In & Open Console'
+                    : 'Create My Workspace'}
+                </button>
+              </form>
+            )}
 
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all disabled:opacity-50"
-              >
-                {authLoading
-                  ? 'Verifying...'
-                  : authMode === 'login'
-                  ? 'Sign In & Open Console'
-                  : 'Create My Workspace'}
-              </button>
-            </form>
+            {authMode === 'forgot' && (
+              <form onSubmit={handleForgotPasswordSubmit} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block font-medium mb-1 text-slate-300">Account Email</label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="name@company.com"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
+                  />
+                </div>
+
+                {forgotSentMessage && (
+                  <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 text-xs leading-relaxed flex items-start space-x-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span>{forgotSentMessage}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={forgotSending}
+                  className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all disabled:opacity-50"
+                >
+                  {forgotSending ? 'Sending...' : 'Send Reset Instructions'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError(null);
+                    setForgotSentMessage(null);
+                  }}
+                  className="w-full py-2 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center justify-center space-x-1.5 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Sign In</span>
+                </button>
+              </form>
+            )}
+
+            {authMode === 'reset' && (
+              <form onSubmit={handleResetPasswordSubmit} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block font-medium mb-1 text-slate-300">New Password (min 8 chars)</label>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="••••••••"
+                      value={resetPasswordForm.newPassword}
+                      onChange={(e) =>
+                        setResetPasswordForm((prev) => ({ ...prev, newPassword: e.target.value }))
+                      }
+                      className="w-full px-3 py-2.5 pr-10 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((prev) => !prev)}
+                      aria-label={showResetPassword ? 'Hide new password' : 'Show new password'}
+                      aria-pressed={showResetPassword}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-200 transition-colors"
+                    >
+                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1 text-slate-300">Confirm New Password</label>
+                  <div className="relative">
+                    <input
+                      type={showResetConfirmPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="••••••••"
+                      value={resetPasswordForm.confirmPassword}
+                      onChange={(e) =>
+                        setResetPasswordForm((prev) => ({ ...prev, confirmPassword: e.target.value }))
+                      }
+                      className="w-full px-3 py-2.5 pr-10 rounded-xl border bg-slate-950 border-slate-700 text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetConfirmPassword((prev) => !prev)}
+                      aria-label={showResetConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      aria-pressed={showResetConfirmPassword}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-200 transition-colors"
+                    >
+                      {showResetConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={resettingPassword}
+                  className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all disabled:opacity-50"
+                >
+                  {resettingPassword ? 'Updating Password...' : 'Update Password & Sign In'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError(null);
+                    setPendingRecoveryAccessToken(null);
+                  }}
+                  className="w-full py-2 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center justify-center space-x-1.5 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Sign In</span>
+                </button>
+              </form>
+            )}
 
             <div className="pt-3 border-t border-slate-800 flex flex-col gap-2 text-xs">
               <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
@@ -2594,7 +2736,7 @@ export default function App() {
       {/* ------------------------------------------------------- */}
       <div
         className={`border-b text-xs py-2 px-4 transition-colors ${
-          currentUser.authProvider === 'google'
+          currentUser.authProvider === 'supabase'
             ? 'bg-emerald-950/70 border-emerald-500/30 text-emerald-200'
             : 'bg-gradient-to-r from-cyan-950/80 via-slate-900 to-indigo-950/80 border-cyan-500/30 text-cyan-200'
         }`}
@@ -2603,14 +2745,14 @@ export default function App() {
           <div className="flex items-center space-x-2">
             <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
             <span className="leading-snug">
-              {currentUser.authProvider === 'google' ? (
+              {currentUser.authProvider === 'supabase' ? (
                 <>
-                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your workspace and optional{' '}
-                  <strong className="text-emerald-300 font-mono">Firestore</strong> cloud sync are active for tenant ({currentUser.tenantId}).
+                  <strong className="text-white">Welcome, {currentUser.displayName}!</strong> Your workspace and{' '}
+                  <strong className="text-emerald-300 font-mono">Supabase PostgreSQL</strong> persistence are active for tenant ({currentUser.tenantId}).
                 </>
               ) : currentUser.authProvider === 'sandbox' ? (
                 <>
-                  <strong className="text-white">Isolated Sandbox Mode:</strong> Running in tenant ({currentUser.tenantId}). Link a Google account anytime for cross-device sync.
+                  <strong className="text-white">Isolated Sandbox Mode:</strong> Running in tenant ({currentUser.tenantId}). Create an email account anytime for persistent multi-session access.
                 </>
               ) : (
                 <>
@@ -2624,11 +2766,13 @@ export default function App() {
               <button
                 type="button"
                 disabled={authLoading}
-                onClick={handleGoogleSignIn}
+                onClick={() => {
+                  void handleSignOutUser().then(() => setAuthMode('register'));
+                }}
                 className="px-3 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-all disabled:opacity-50"
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Upgrade with Google</span>
+                <span>Create Email Account</span>
               </button>
             )}
             <button
@@ -3311,11 +3455,10 @@ export default function App() {
                             const created = await res.json().catch(() => ({}));
                             const agt: AgentItem = created.agent || created;
                             setAgents((prev) => [agt, ...prev.filter((a) => a.agent_id !== agt.agent_id)]);
-                            saveUserAgent(agt.agent_id, agt as unknown as Record<string, unknown>).catch(() => {});
                             setPlaygroundAgent(agt);
                             setShowPlaygroundModal(true);
                             fetchStatus();
-                            showNotification('Demo agent created, synced to Firestore, and opened in the Live Playground!', 'success');
+                            showNotification('Demo agent created and opened in the Live Playground!', 'success');
                           } else {
                             const err = await res.json().catch(() => ({}));
                             showNotification(err.detail || err.error || 'Failed to create instant demo agent', 'error');
@@ -3997,7 +4140,7 @@ export default function App() {
                     {
                       num: 'L7',
                       title: 'Multi-Tenancy & Enterprise Cloud',
-                      desc: 'Tenant workspace boundaries, durable file-backed persistence and Firestore sync with SQLite WAL / PostgreSQL runtime adapters.',
+                      desc: 'Tenant workspace boundaries and durable Supabase PostgreSQL persistence with Row-Level Security.',
                     },
                   ].map((layer) => (
                     <div key={layer.num} className={`p-3.5 rounded-xl border ${bgSubtle} ${borderSubtle}`}>
@@ -6416,11 +6559,11 @@ await withCCKGuard(
       )}
 
       {/* ------------------------------------------------------- */}
-      {/* Firebase Customer Authentication & Profile Modal        */}
+      {/* Supabase Customer Authentication & Profile Modal        */}
       {/* ------------------------------------------------------- */}
       {showAuthModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className={`w-full max-w-sm rounded-2xl border p-6 space-y-4 ${bgCard}`}>
+          <div className={`w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl border p-6 space-y-4 ${bgCard}`}>
             <div className={`flex items-center justify-between pb-2 border-b ${borderSubtle}`}>
               <div className="flex items-center space-x-2">
                 <Users className="w-5 h-5 text-cyan-500" />
@@ -6507,25 +6650,53 @@ await withCCKGuard(
                 {currentUser.authProvider === 'password' && (
                   <form onSubmit={handleChangePassword} className={`space-y-2 pt-3 border-t ${borderSubtle}`}>
                     <label className={`block font-medium ${textMuted}`}>Current password</label>
-                    <input
-                      type="password"
-                      value={passwordChange.currentPassword}
-                      onChange={(e) => setPasswordChange((prev) => ({ ...prev, currentPassword: e.target.value }))}
-                      minLength={1}
-                      className={`w-full px-3 py-2 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
-                    />
+                    <div className="relative">
+                      <input
+                        type={showCurrentPassword ? 'text' : 'password'}
+                        value={passwordChange.currentPassword}
+                        onChange={(e) => setPasswordChange((prev) => ({ ...prev, currentPassword: e.target.value }))}
+                        minLength={1}
+                        autoComplete="current-password"
+                        className={`w-full px-3 py-2 pr-10 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPassword((prev) => !prev)}
+                        aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                        aria-pressed={showCurrentPassword}
+                        className={`absolute inset-y-0 right-0 px-3 flex items-center transition-colors ${isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+                      >
+                        {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                     <label className={`block font-medium ${textMuted}`}>New password (12+ characters)</label>
-                    <input
-                      type="password"
-                      value={passwordChange.newPassword}
-                      onChange={(e) => setPasswordChange((prev) => ({ ...prev, newPassword: e.target.value }))}
-                      minLength={12}
-                      className={`w-full px-3 py-2 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
-                    />
+                    <div className="relative">
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        value={passwordChange.newPassword}
+                        onChange={(e) => setPasswordChange((prev) => ({ ...prev, newPassword: e.target.value }))}
+                        minLength={12}
+                        autoComplete="new-password"
+                        className={`w-full px-3 py-2 pr-10 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((prev) => !prev)}
+                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                        aria-pressed={showNewPassword}
+                        className={`absolute inset-y-0 right-0 px-3 flex items-center transition-colors ${isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+                      >
+                        {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                     <button
                       type="submit"
                       disabled={passwordChanging}
-                      className="w-full py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 hover:bg-amber-950/50 text-amber-200 font-bold disabled:opacity-50"
+                      className={`w-full py-2 rounded-lg border font-bold disabled:opacity-50 ${
+                        isDark
+                          ? 'border-amber-500/40 bg-amber-950/30 hover:bg-amber-950/50 text-amber-200'
+                          : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800'
+                      }`}
                     >
                       {passwordChanging ? 'Changing...' : 'Change Password'}
                     </button>
@@ -6534,7 +6705,7 @@ await withCCKGuard(
 
                 {(currentUser.role === 'supervisor' || currentUser.role === 'admin') && (
                   <div className={`space-y-2 pt-3 border-t ${borderSubtle}`}>
-                    <div className="font-bold text-slate-300">Organization members</div>
+                    <div className={`font-bold ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>Organization members</div>
                     {tenantMembers.length === 0 ? (
                       <div className={textMuted}>No tenant members loaded.</div>
                     ) : (
@@ -6546,7 +6717,13 @@ await withCCKGuard(
                               <div className={`text-[10px] font-mono truncate ${textMuted}`}>{member.username}</div>
                             </div>
                             {member.is_current_user && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300">YOU</span>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                                  isDark ? 'bg-cyan-950 text-cyan-300' : 'bg-cyan-100 text-cyan-800'
+                                }`}
+                              >
+                                YOU
+                              </span>
                             )}
                           </div>
                           {!member.is_current_user && (
@@ -6565,10 +6742,25 @@ await withCCKGuard(
                               <button
                                 type="button"
                                 onClick={() => void handleRemoveMember(member.user_id)}
-                                className="px-2 py-1 rounded border border-rose-500/40 text-rose-300 text-xs"
+                                className={`px-2 py-1 rounded border text-xs font-medium ${
+                                  confirmRemoveMemberId === member.user_id
+                                    ? 'border-rose-500 bg-rose-600 text-white'
+                                    : isDark
+                                    ? 'border-rose-500/40 text-rose-300 hover:bg-rose-950/40'
+                                    : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                }`}
                               >
-                                Remove
+                                {confirmRemoveMemberId === member.user_id ? 'Confirm?' : 'Remove'}
                               </button>
+                              {confirmRemoveMemberId === member.user_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveMemberId(null)}
+                                  className={`px-2 py-1 rounded border text-xs ${isDark ? 'border-slate-700 text-slate-300' : 'border-slate-300 text-slate-700'}`}
+                                >
+                                  Cancel
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -6581,11 +6773,13 @@ await withCCKGuard(
                   <button
                     type="button"
                     disabled={authLoading}
-                    onClick={handleGoogleSignIn}
+                    onClick={() => {
+                      void handleSignOutUser().then(() => setAuthMode('register'));
+                    }}
                     className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center space-x-2 transition-colors disabled:opacity-50"
                   >
                     <Users className="w-4 h-4" />
-                    <span>Link Google Account for Persistent Save</span>
+                    <span>Switch to Persistent Email Account</span>
                   </button>
                 )}
 
@@ -6605,80 +6799,108 @@ await withCCKGuard(
             ) : (
               <div className="space-y-4 text-xs">
                 <p className={`text-[11px] leading-relaxed ${textMuted}`}>
-                  Sign in with your Google account via Firebase Authentication to manage workspaces, projects, and connect agents with persistent data.
+                  Sign in with your email and password to manage workspaces, projects, and connect agents with persistent data.
                 </p>
 
-                {/* Google Sign In Button */}
-                <button
-                  type="button"
-                  disabled={authLoading}
-                  onClick={handleGoogleSignIn}
-                  className={`w-full py-2.5 px-4 rounded-xl border font-semibold text-xs flex items-center justify-center space-x-2.5 shadow-md transition-colors disabled:opacity-50 ${
-                    isDark
-                      ? 'border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100'
-                      : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-900'
-                  }`}
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                    />
-                  </svg>
-                  <span>Sign in with Google</span>
-                </button>
+                {authMode === 'forgot' ? (
+                  <form onSubmit={handleForgotPasswordSubmit} className="space-y-3 text-xs">
+                    <div>
+                      <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Account Email</label>
+                      <input
+                        type="email"
+                        required
+                        autoComplete="email"
+                        placeholder="name@company.com"
+                        value={forgotEmail}
+                        onChange={(e) => setForgotEmail(e.target.value)}
+                        className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
+                      />
+                    </div>
+                    {forgotSentMessage && (
+                      <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-[11px]">
+                        {forgotSentMessage}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={forgotSending}
+                      className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold font-sans text-xs transition-colors shadow-sm disabled:opacity-50"
+                    >
+                      {forgotSending ? 'Sending...' : 'Send Reset Instructions'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('login');
+                        setForgotSentMessage(null);
+                      }}
+                      className={`w-full py-2 rounded-xl border font-semibold text-xs flex items-center justify-center space-x-1.5 ${
+                        isDark ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Sign In</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
+                    <div>
+                      <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Email</label>
+                      <input
+                        type="email"
+                        required
+                        autoComplete="email"
+                        placeholder="name@company.com"
+                        value={authForm.username}
+                        onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
+                        className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
+                      />
+                    </div>
 
-                <div className="relative my-3">
-                  <div className="absolute inset-0 flex items-center"><div className={`w-full border-t ${borderSubtle}`} /></div>
-                  <div className="relative flex justify-center text-[10px] uppercase font-mono">
-                    <span className={`px-2 ${isDark ? 'bg-slate-900 text-slate-500' : 'bg-white text-slate-500'}`}>
-                      Or use developer credentials
-                    </span>
-                  </div>
-                </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className={`font-medium font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Password</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('forgot');
+                            setForgotSentMessage(null);
+                            setForgotEmail(authForm.username.includes('@') ? authForm.username : '');
+                          }}
+                          className="text-[11px] font-medium text-cyan-500 hover:text-cyan-400 transition-colors"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showAuthPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="current-password"
+                          value={authForm.password}
+                          onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                          className={`w-full px-3 py-2 pr-10 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAuthPassword((prev) => !prev)}
+                          aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showAuthPassword}
+                          className={`absolute inset-y-0 right-0 px-3 flex items-center transition-colors ${isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+                        >
+                          {showAuthPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
 
-                <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
-                  <div>
-                    <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Username</label>
-                    <input
-                      type="text"
-                      required
-                      value={authForm.username}
-                      onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
-                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className={`block font-medium mb-1 font-sans ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>Password</label>
-                    <input
-                      type="password"
-                      required
-                      value={authForm.password}
-                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                      className={`w-full px-3 py-2 rounded-xl border font-mono ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-300 text-slate-900'}`}
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full mt-2 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold font-sans text-xs transition-colors shadow-sm"
-                  >
-                    Sign In to Console
-                  </button>
-                </form>
+                    <button
+                      type="submit"
+                      className="w-full mt-2 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold font-sans text-xs transition-colors shadow-sm"
+                    >
+                      Sign In to Console
+                    </button>
+                  </form>
+                )}
               </div>
             )}
           </div>

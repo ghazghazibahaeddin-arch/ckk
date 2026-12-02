@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -141,7 +142,16 @@ test('real browser: anonymous session, restored sandbox, and all navigation sect
   const blockedExternalOrigins = new Set<string>();
 
   try {
-    browser = await chromium.launch({ headless: true });
+    const fallbackExecutable = '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell';
+    const defaultExecutable = chromium.executablePath();
+    const executablePath =
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+      (existsSync(defaultExecutable)
+        ? defaultExecutable
+        : existsSync(fallbackExecutable)
+        ? fallbackExecutable
+        : undefined);
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
     await page.route('**/*', (route) => {
       if (new URL(route.request().url()).origin !== base.origin) {
@@ -180,10 +190,36 @@ test('real browser: anonymous session, restored sandbox, and all navigation sect
     assert.equal(anonymousSession.authenticated, false);
     assert.equal(privateAuthResponse.status(), 401);
 
+    // Verify Google sign-in is completely removed and email-only + Show Password + Forgot Password work
+    await page.getByRole('heading', { name: 'Sign In to Your Account' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /Google/i }).count(), 0);
+    const emailInput = page.locator('input[type="email"]');
+    await emailInput.waitFor();
+    assert.equal(await emailInput.count(), 1);
+
+    const passwordInput = page.locator('input[autocomplete="current-password"]');
+    await passwordInput.fill('SecretTest123!');
+    assert.equal(await passwordInput.getAttribute('type'), 'password');
+    await page.getByRole('button', { name: 'Show password' }).click();
+    assert.equal(await passwordInput.getAttribute('type'), 'text');
+    await page.getByRole('button', { name: 'Hide password' }).click();
+    assert.equal(await passwordInput.getAttribute('type'), 'password');
+
+    await page.getByRole('button', { name: 'Forgot password?' }).click();
+    await page.getByRole('heading', { name: 'Reset Your Password' }).waitFor();
+    await page.locator('input[type="email"]').fill('reset-check@example.com');
+    await page.getByRole('button', { name: 'Send Reset Instructions' }).click();
+    await page.getByText(/Recovery request recorded|password reset instructions/i).waitFor();
+    await page.getByRole('button', { name: 'Back to Sign In' }).click();
+    await page.getByRole('heading', { name: 'Sign In to Your Account' }).waitFor();
+
     await page.getByRole('button', { name: 'Launch Isolated Sandbox' }).click();
     await page.getByText('Isolated Sandbox Mode', { exact: false }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /Google/i }).count(), 0);
 
     await page.getByRole('button', { name: /Account \(/ }).click();
+    assert.equal(await page.getByRole('button', { name: /Google/i }).count(), 0);
+    await page.getByRole('button', { name: 'Switch to Persistent Email Account' }).waitFor();
     await page.getByRole('textbox', { name: 'Display name' }).fill('Browser Sandbox Profile');
     await page.getByRole('textbox', { name: 'Email' }).fill('browser-profile@example.com');
     await page.getByRole('button', { name: 'Save Profile' }).click();
@@ -256,9 +292,7 @@ test('real browser: anonymous session, restored sandbox, and all navigation sect
     assert.deepEqual(failedRequests, []);
     assert.deepEqual(pageErrors, []);
     const unexpectedConsoleErrors = consoleErrors.filter(
-      (message) =>
-        !message.startsWith('Failed to load resource: net::ERR_') &&
-        !message.includes('@firebase/firestore: Firestore (')
+      (message) => !message.startsWith('Failed to load resource: net::ERR_')
     );
     assert.deepEqual(unexpectedConsoleErrors, []);
     t.diagnostic(

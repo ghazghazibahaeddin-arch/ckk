@@ -276,7 +276,7 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     const cases = [
       {
         secrets: { signing: '', hmac: '', webhook: '' },
-        expected: ['CCK_SIGNING_SECRET', 'CCK_HMAC_SECRET', 'CCK_WEBHOOK_SECRET'],
+        expected: ['CCK_SIGNING_SECRET', 'CCK_WEBHOOK_SECRET'],
       },
       {
         secrets: { signing: validSigning, hmac: validHmac, webhook: '' },
@@ -285,6 +285,10 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
       {
         secrets: { signing: 'MY_CCK_SIGNING_SECRET', hmac: validHmac, webhook: validSigning },
         expected: ['CCK_SIGNING_SECRET'],
+      },
+      {
+        secrets: { signing: validSigning, hmac: 'MY_CCK_HMAC_SECRET', webhook: validSigning },
+        expected: ['CCK_HMAC_SECRET'],
       },
     ];
 
@@ -315,22 +319,89 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
       assert.ok(!stdout.includes(validSigning));
       assert.ok(!stdout.includes(validHmac));
     }
+
+    // Production startup succeeds when CCK_HMAC_SECRET is omitted (derived cleanly from CCK_SIGNING_SECRET)
+    const derivedCheck = `
+      process.env.CCK_NO_AUTOSTART = '1';
+      const { startServer, closePersistence } = await import('./server.ts');
+      const srv = await startServer(0);
+      await new Promise((r) => srv.close(() => r()));
+      await closePersistence();
+      console.log('DERIVED_HMAC_STARTUP_OK');
+    `;
+    const { stdout: okOut } = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', derivedCheck],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          CCK_NO_AUTOSTART: '1',
+          CCK_DISABLE_VITE: '1',
+          CCK_STORAGE_MODE: 'json',
+          CCK_ALLOW_JSON_ROLLBACK: 'true',
+          CCK_DATA_FILE: path.join(os.tmpdir(), `cck-production-derived-hmac-${Date.now()}.json`),
+          CCK_SIGNING_SECRET: validSigning,
+          CCK_HMAC_SECRET: '',
+          CCK_WEBHOOK_SECRET: validSigning,
+        },
+        timeout: 15000,
+      }
+    );
+    assert.match(okOut, /DERIVED_HMAC_STARTUP_OK/);
   });
 
-  test('2. Schema migrations (001, 002 & 003) are idempotent and detect checksum tampering', async () => {
+  test('1c. Supabase Auth config uses NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL, and SUPABASE_SECRET_KEY safely', async () => {
+    const checkScript = `
+      process.env.CCK_NO_AUTOSTART = '1';
+      const { getSupabaseAuthConfig } = await import('./server.ts');
+      const primary = getSupabaseAuthConfig({
+        SUPABASE_URL: 'https://demo.supabase.co/',
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_demo_key',
+        SUPABASE_SECRET_KEY: 'sb_secret_demo_key',
+      });
+      const secretLeakGuard = getSupabaseAuthConfig({
+        SUPABASE_URL: 'https://demo.supabase.co',
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_secret_accidental',
+        SUPABASE_SECRET_KEY: 'sb_secret_demo_key',
+      });
+      console.log('SUPABASE_CFG_JSON:' + JSON.stringify({ primary, secretLeakGuard }));
+    `;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', checkScript],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, CCK_NO_AUTOSTART: '1' },
+        timeout: 15000,
+      }
+    );
+    const jsonLine = stdout.split(/\r?\n/).find((line) => line.startsWith('SUPABASE_CFG_JSON:'));
+    assert.ok(jsonLine, `Missing SUPABASE_CFG_JSON marker in output:\n${stdout}`);
+    const parsed = JSON.parse(jsonLine.slice('SUPABASE_CFG_JSON:'.length));
+    assert.equal(parsed.primary.configured, true);
+    assert.equal(parsed.primary.url, 'https://demo.supabase.co');
+    assert.equal(parsed.primary.publishableKey, 'sb_publishable_demo_key');
+    assert.equal(parsed.primary.serverKey, 'sb_secret_demo_key');
+    assert.equal(parsed.secretLeakGuard.publishableKey, '');
+  });
+
+  test('2. Schema migrations (001, 002, 003 & 004) are idempotent and detect checksum tampering', async () => {
     const exec = await createPGliteExecutor();
     try {
       const store = new PostgresStorageStore(exec);
       const firstRun = await store.runMigrations();
-      assert.equal(firstRun.length, 3);
+      assert.equal(firstRun.length, 4);
       assert.equal(firstRun[0].version, 1);
       assert.equal(firstRun[1].version, 2);
       assert.equal(firstRun[2].version, 3);
-      assert.equal(await store.getCurrentSchemaVersion(), 3);
+      assert.equal(firstRun[3].version, 4);
+      assert.equal(await store.getCurrentSchemaVersion(), 4);
 
       // Re-running migrations is cleanly idempotent
       const secondRun = await store.runMigrations();
-      assert.equal(secondRun.length, 3);
+      assert.equal(secondRun.length, 4);
 
       // Tampering checksum must fail closed
       await exec.query("UPDATE cck_schema_migrations SET checksum = 'tampered' WHERE version = 1");
@@ -887,7 +958,7 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
 
       const sysStatus = await (await fetch(`${instB.baseUrl}/api/v1/system/status`, { headers: authHdrsB })).json();
       assert.equal(sysStatus.database, 'Supabase PostgreSQL');
-      assert.equal(sysStatus.schema_version, 3);
+      assert.equal(sysStatus.schema_version, 4);
       assert.equal(sysStatus.audit_chain_verified, true);
 
       // Existing Project, Fact, Evidence, Approval Resolution survived restart
