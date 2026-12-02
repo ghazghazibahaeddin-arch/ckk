@@ -123,12 +123,12 @@ export const EvaluationsView: React.FC<EvaluationsViewProps> = ({
 
         {/* Trigger Evaluation Bar */}
         <div className={`mt-5 p-4 rounded-xl border flex flex-col sm:flex-row items-center justify-between gap-3 ${borderSubtle} ${bgSubtle}`}>
-          <div className="flex items-center space-x-3 w-full sm:w-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto min-w-0">
             <span className="text-xs font-mono text-slate-400 whitespace-nowrap">Target Skill:</span>
             <select
               value={selectedSkillId}
               onChange={(e) => setSelectedSkillId(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs font-mono text-slate-200"
+              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs font-mono text-slate-200 w-full sm:w-auto min-w-0"
             >
               {skills.map((s) => (
                 <option key={s.skill_id} value={s.skill_id}>

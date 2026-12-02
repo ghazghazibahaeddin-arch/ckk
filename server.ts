@@ -291,8 +291,20 @@ function resolveCliPort(): number | null {
 export const app = express();
 const PORT = resolveCliPort() || Number(process.env.PORT) || 3000;
 let activeHttpServer: http.Server | null = null;
-const usingEphemeralSigningSecret = !process.env.CCK_SIGNING_SECRET;
-const CCK_SIGNING_SECRET = process.env.CCK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+function isConfiguredSecret(value: string | undefined): boolean {
+  const secret = (value || '').trim();
+  return (
+    secret.length >= 32 &&
+    !secret.toLowerCase().startsWith('my_') &&
+    !secret.toLowerCase().includes('change_me') &&
+    secret.toLowerCase() !== 'placeholder'
+  );
+}
+
+const usingEphemeralSigningSecret = !isConfiguredSecret(process.env.CCK_SIGNING_SECRET);
+const CCK_SIGNING_SECRET = usingEphemeralSigningSecret
+  ? crypto.randomBytes(32).toString('hex')
+  : process.env.CCK_SIGNING_SECRET!.trim();
 const isLoopbackAllowed = (flag: unknown): boolean =>
   Boolean(flag) && (process.env.NODE_ENV !== 'production' || process.env.CCK_ALLOW_TEST_LOOPBACK === 'true');
 const sanitizeAllowedOrigin = (rawOrigin: unknown, fallbackOrigin: string): string => {
@@ -341,6 +353,7 @@ app.use((_req, res, next) => {
   const csp = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net",
+    "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
@@ -501,8 +514,31 @@ app.use((req, res, next) => {
 // -------------------------------------------------------------
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = process.env.CCK_DATA_FILE ? path.resolve(process.env.CCK_DATA_FILE) : path.join(DATA_DIR, 'cck_storage.json');
-const usingEphemeralHmacSecret = !process.env.CCK_HMAC_SECRET;
-const HMAC_SECRET = process.env.CCK_HMAC_SECRET || crypto.randomBytes(32).toString('hex');
+const usingEphemeralHmacSecret = !isConfiguredSecret(process.env.CCK_HMAC_SECRET);
+const HMAC_SECRET = usingEphemeralHmacSecret
+  ? crypto.randomBytes(32).toString('hex')
+  : process.env.CCK_HMAC_SECRET!.trim();
+const CCK_WEBHOOK_SECRET = isConfiguredSecret(process.env.CCK_WEBHOOK_SECRET)
+  ? process.env.CCK_WEBHOOK_SECRET!.trim()
+  : '';
+
+function assertProductionSecretsConfigured(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+
+  const missing = [
+    ['CCK_SIGNING_SECRET', process.env.CCK_SIGNING_SECRET],
+    ['CCK_HMAC_SECRET', process.env.CCK_HMAC_SECRET],
+    ['CCK_WEBHOOK_SECRET', process.env.CCK_WEBHOOK_SECRET],
+  ]
+    .filter(([, value]) => !isConfiguredSecret(value))
+    .map(([name]) => name);
+
+  if (missing.length > 0) {
+    throw new Error(
+      `PRODUCTION_SECRET_CONFIG: Required secrets are missing, placeholders, or shorter than 32 characters: ${missing.join(', ')}.`
+    );
+  }
+}
 
 let activeStorageConfig: ResolvedStorageConfig | null = null;
 let pgStore: PostgresStorageStore | null = null;
@@ -2781,7 +2817,7 @@ app.get('/api/v1/info', (_req: Request, res: Response) => {
     readiness: {
       signing_secret_configured: !usingEphemeralSigningSecret,
       hmac_secret_configured: !usingEphemeralHmacSecret,
-      webhook_secret_configured: Boolean(process.env.CCK_WEBHOOK_SECRET),
+      webhook_secret_configured: Boolean(CCK_WEBHOOK_SECRET),
       gemini_configured: isGeminiKeyConfigured(),
       postgres_configured: Boolean(pgStore),
     },
@@ -2809,7 +2845,7 @@ app.get('/api/v1/system/status', requireAuth(ALL_AUTH_ROLES), asyncHandler(async
     readiness: {
       signing_secret_configured: !usingEphemeralSigningSecret,
       hmac_secret_configured: !usingEphemeralHmacSecret,
-      webhook_secret_configured: Boolean(process.env.CCK_WEBHOOK_SECRET),
+      webhook_secret_configured: Boolean(CCK_WEBHOOK_SECRET),
       gemini_configured: isGeminiKeyConfigured(),
       postgres_configured: Boolean(pgStore),
     },
@@ -3019,6 +3055,23 @@ app.post('/api/v1/auth/sandbox', (req: Request, res: Response) => {
     tenant_id: tenantId,
     auth_provider: 'sandbox' as const,
   };
+  const existingSandboxUser = dbState.users.find(
+    (u) => u.user_id === userPayload.user_id && u.tenant_id === tenantId
+  );
+  if (!existingSandboxUser) {
+    dbState.users.unshift({
+      user_id: userPayload.user_id,
+      username: userPayload.username,
+      email: undefined,
+      display_name: userPayload.display_name,
+      password_hash: '',
+      role: userPayload.role,
+      tenant_id: tenantId,
+      auth_provider: 'sandbox',
+      created_at: new Date().toISOString(),
+    });
+    persistDatabase();
+  }
   const { token } = issueSessionToken(userPayload);
 
   setSessionCookie(res, req, token);
@@ -3049,6 +3102,35 @@ app.get('/api/v1/auth/me', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Resp
   });
 });
 
+app.get('/api/v1/auth/session', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!extractSessionCookie(req)) {
+    return res.json({ authenticated: false });
+  }
+
+  const authRes = resolveAuthContext(req);
+  if (!authRes.ok) {
+    return res.json({ authenticated: false });
+  }
+
+  const auth = authRes.ctx;
+  const resolvedDisplayName = auth.displayName || auth.username;
+  const starter = ensureTenantStarterResources(auth.tenantId, resolvedDisplayName);
+  const entitlements = getTenantEntitlements(dbState, auth.tenantId);
+  res.json({
+    authenticated: true,
+    user: {
+      user_id: auth.userId,
+      username: auth.username,
+      display_name: resolvedDisplayName,
+      role: auth.role,
+      tenant_id: auth.tenantId,
+    },
+    starter_project: starter.project,
+    entitlements,
+  });
+});
+
 app.post('/api/v1/auth/logout', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
   const auth = req.cckAuth!;
   if (auth.sessionId) {
@@ -3060,6 +3142,105 @@ app.post('/api/v1/auth/logout', requireAuth(ALL_AUTH_ROLES), (req: Request, res:
   }
   clearSessionCookie(res, req);
   res.json({ status: 'signed_out' });
+});
+
+app.get('/api/v1/account/profile', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const user = dbState.users.find((u) => u.user_id === auth.userId && u.tenant_id === auth.tenantId);
+  if (!user) {
+    return res.status(404).json({ error: 'PROFILE_NOT_FOUND', detail: 'The authenticated account profile was not found.' });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    user: {
+      user_id: user.user_id,
+      username: user.username,
+      email: user.email,
+      display_name: user.display_name,
+      role: user.role,
+      tenant_id: user.tenant_id,
+      auth_provider: user.auth_provider,
+      created_at: user.created_at,
+    },
+  });
+});
+
+app.put('/api/v1/account/profile', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const user = dbState.users.find((u) => u.user_id === auth.userId && u.tenant_id === auth.tenantId);
+  if (!user) {
+    return res.status(404).json({ error: 'PROFILE_NOT_FOUND', detail: 'The authenticated account profile was not found.' });
+  }
+
+  const displayName = typeof req.body?.display_name === 'string'
+    ? req.body.display_name.trim().slice(0, 80)
+    : undefined;
+  const email = typeof req.body?.email === 'string'
+    ? req.body.email.trim().slice(0, 254)
+    : undefined;
+
+  if (displayName !== undefined && !displayName) {
+    return res.status(400).json({ error: 'INVALID_DISPLAY_NAME', detail: 'Display name cannot be empty.' });
+  }
+  if (email !== undefined && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'INVALID_EMAIL', detail: 'A valid email address is required.' });
+  }
+  if (email !== undefined && email && dbState.users.some((u) =>
+    u.user_id !== user.user_id && u.email?.toLowerCase() === email.toLowerCase()
+  )) {
+    return res.status(409).json({ error: 'EMAIL_IN_USE', detail: 'This email address is already used by another account.' });
+  }
+
+  if (displayName !== undefined) user.display_name = displayName;
+  if (email !== undefined) user.email = email || undefined;
+  persistDatabase();
+
+  res.json({
+    user: {
+      user_id: user.user_id,
+      username: user.username,
+      email: user.email,
+      display_name: user.display_name,
+      role: user.role,
+      tenant_id: user.tenant_id,
+      auth_provider: user.auth_provider,
+      created_at: user.created_at,
+    },
+  });
+});
+
+app.post('/api/v1/account/password/change', requireAuth(ALL_AUTH_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const user = dbState.users.find((u) => u.user_id === auth.userId && u.tenant_id === auth.tenantId);
+  if (!user) {
+    return res.status(404).json({ error: 'PROFILE_NOT_FOUND', detail: 'The authenticated account profile was not found.' });
+  }
+  if (user.auth_provider !== 'password') {
+    return res.status(400).json({
+      error: 'PASSWORD_CHANGE_UNAVAILABLE',
+      detail: 'Password change is only available for password-authenticated accounts.',
+    });
+  }
+
+  const currentPassword = typeof req.body?.current_password === 'string' ? req.body.current_password : '';
+  const newPassword = typeof req.body?.new_password === 'string' ? req.body.new_password : '';
+  if (!currentPassword || !verifyPasswordScrypt(currentPassword, user.password_hash)) {
+    return res.status(401).json({ error: 'INVALID_CURRENT_PASSWORD', detail: 'The current password is incorrect.' });
+  }
+  if (newPassword.length < 12) {
+    return res.status(400).json({ error: 'WEAK_PASSWORD', detail: 'New password must be at least 12 characters.' });
+  }
+  if (newPassword === currentPassword) {
+    return res.status(400).json({ error: 'PASSWORD_UNCHANGED', detail: 'New password must differ from the current password.' });
+  }
+
+  user.password_hash = hashPasswordScrypt(newPassword);
+  for (const session of dbState.sessions) {
+    if (session.user_id === user.user_id) session.revoked = true;
+  }
+  persistDatabase();
+  clearSessionCookie(res, req);
+  res.json({ status: 'password_changed', sessions_revoked: true });
 });
 
 app.post('/api/v1/auth/members', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
@@ -3108,6 +3289,73 @@ app.post('/api/v1/auth/members', requireAuth(SUPERVISOR_ROLES), (req: Request, r
       tenant_id: userRecord.tenant_id,
     },
   });
+});
+
+app.get('/api/v1/auth/members', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const members = dbState.users
+    .filter((u) => u.tenant_id === auth.tenantId)
+    .map((u) => ({
+      user_id: u.user_id,
+      username: u.username,
+      email: u.email,
+      display_name: u.display_name,
+      role: u.role,
+      tenant_id: u.tenant_id,
+      auth_provider: u.auth_provider,
+      created_at: u.created_at,
+      is_current_user: u.user_id === auth.userId,
+    }));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ members });
+});
+
+app.patch('/api/v1/auth/members/:userId', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const userId = String(req.params.userId || '');
+  const target = dbState.users.find((u) => u.user_id === userId && u.tenant_id === auth.tenantId);
+  if (!target) {
+    return res.status(404).json({ error: 'MEMBER_NOT_FOUND', detail: 'Tenant member was not found.' });
+  }
+  if (target.user_id === auth.userId) {
+    return res.status(400).json({ error: 'SELF_ROLE_CHANGE', detail: 'Use a separate supervisor account to change your own role.' });
+  }
+  const allowedRoles = ['supervisor', 'operator', 'developer', 'viewer'] as const;
+  if (!allowedRoles.includes(req.body?.role)) {
+    return res.status(400).json({ error: 'INVALID_MEMBER_ROLE', detail: 'Role must be supervisor, operator, developer, or viewer.' });
+  }
+  target.role = req.body.role;
+  for (const session of dbState.sessions) {
+    if (session.user_id === target.user_id) session.revoked = true;
+  }
+  persistDatabase();
+  res.json({
+    member: {
+      user_id: target.user_id,
+      username: target.username,
+      display_name: target.display_name,
+      role: target.role,
+      tenant_id: target.tenant_id,
+    },
+  });
+});
+
+app.delete('/api/v1/auth/members/:userId', requireAuth(SUPERVISOR_ROLES), (req: Request, res: Response) => {
+  const auth = req.cckAuth!;
+  const userId = String(req.params.userId || '');
+  if (userId === auth.userId) {
+    return res.status(400).json({ error: 'SELF_MEMBER_REMOVAL', detail: 'An account cannot remove itself through member management.' });
+  }
+  const index = dbState.users.findIndex((u) => u.user_id === userId && u.tenant_id === auth.tenantId);
+  if (index < 0) {
+    return res.status(404).json({ error: 'MEMBER_NOT_FOUND', detail: 'Tenant member was not found.' });
+  }
+  const [removed] = dbState.users.splice(index, 1);
+  for (const session of dbState.sessions) {
+    if (session.user_id === removed.user_id) session.revoked = true;
+  }
+  persistDatabase();
+  res.json({ status: 'member_removed', user_id: removed.user_id });
 });
 
 app.post('/api/v1/workspace/sync', requireAuth(WRITE_ROLES), (req: Request, res: Response) => {
@@ -4764,7 +5012,7 @@ app.post('/api/v1/webhooks/ingest', (req: Request, res: Response) => {
   }
 
   if (signatureHeader) {
-    const configuredSecret = (process.env.CCK_WEBHOOK_SECRET || '').trim();
+    const configuredSecret = CCK_WEBHOOK_SECRET;
     if (!configuredSecret) {
       recordSecurityEvent({
         correlation_id: req.correlationId || 'unknown',
@@ -12625,9 +12873,10 @@ app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction)
 // Vite Dev Middleware & Server Launch
 // -------------------------------------------------------------
 export async function startServer(portOverride?: number, customExecutor?: SqlExecutor): Promise<http.Server> {
-  if (usingEphemeralSigningSecret || usingEphemeralHmacSecret || !process.env.CCK_WEBHOOK_SECRET) {
+  assertProductionSecretsConfigured();
+  if (usingEphemeralSigningSecret || usingEphemeralHmacSecret || !CCK_WEBHOOK_SECRET) {
     console.warn(
-      `[CCK Security Config] Runtime secret readiness: signing_secret=${usingEphemeralSigningSecret ? 'ephemeral' : 'env'}, hmac_secret=${usingEphemeralHmacSecret ? 'ephemeral' : 'env'}, webhook_secret=${process.env.CCK_WEBHOOK_SECRET ? 'env' : 'unset (HMAC webhook ingestion fail-closed)'}`
+      `[CCK Security Config] Runtime secret readiness: signing_secret=${usingEphemeralSigningSecret ? 'ephemeral' : 'env'}, hmac_secret=${usingEphemeralHmacSecret ? 'ephemeral' : 'env'}, webhook_secret=${CCK_WEBHOOK_SECRET ? 'env' : 'unset (HMAC webhook ingestion fail-closed)'}`
     );
   }
   if (!persistenceInitialized || customExecutor) {

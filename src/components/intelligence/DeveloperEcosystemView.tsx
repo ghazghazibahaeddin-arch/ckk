@@ -539,8 +539,8 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
                   Every profile carries an Ed25519 signature, SHA-256 report digest, declared scope, and expiration status. No absolute &quot;100% Safe&quot; claims.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="relative">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full md:w-auto">
+                <div className="relative w-full sm:w-auto">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="text"
@@ -548,13 +548,13 @@ export const DeveloperEcosystemView: React.FC<Props> = ({
                     value={registrySearch}
                     onChange={(e) => setRegistrySearch(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && loadAll()}
-                    className={`pl-8 pr-3 py-1.5 rounded-lg border text-xs w-60 ${inputCls}`}
+                    className={`pl-8 pr-3 py-1.5 rounded-lg border text-xs w-full sm:w-60 ${inputCls}`}
                   />
                 </div>
                 <select
                   value={registryType}
                   onChange={(e) => setRegistryType(e.target.value)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                  className={`px-3 py-1.5 rounded-lg border text-xs w-full sm:w-auto ${inputCls}`}
                 >
                   <option value="">All Artifacts</option>
                   <option value="MCP_TOOL">MCP Tools</option>

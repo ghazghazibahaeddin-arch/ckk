@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Webhook } from 'standardwebhooks';
 import {
   buildPgPoolConfig,
@@ -20,7 +21,9 @@ import {
   encryptBackupPayload,
   importBackupToPostgres,
 } from '../../src/storage/backup_and_migration.ts';
-import type { ProductionBackupManifest, SqlExecutor } from '../../src/storage/types.ts';
+import type { ProductionBackupManifest, SqlClient, SqlExecutor } from '../../src/storage/types.ts';
+
+const execFileAsync = promisify(execFile);
 
 function signWhopWebhook(secret: string, msgId: string, timestampDate: Date, rawBody: string) {
   const b64Key = Buffer.from(secret, 'utf8').toString('base64');
@@ -45,18 +48,24 @@ async function spawnPostgresBackedCckInstance(opts: {
 }): Promise<SpawnedCckInstance> {
   const harnessCode = `
     import { startServer, flushPersistence, closePersistence } from './server.ts';
-    const srv = await startServer(0);
-    const addr = srv.address();
-    const port = typeof addr === 'object' && addr ? addr.port : 0;
-    console.log('CCK_TEST_READY:' + port);
-    const shutdown = async () => {
-      await flushPersistence();
-      await new Promise((r) => srv.close(() => r()));
-      await closePersistence();
-      process.exit(0);
-    };
-    process.on('SIGTERM', shutdown);
-    process.on('SIGINT', shutdown);
+    try {
+      console.log('CCK_TEST_STARTING');
+      const srv = await startServer(0);
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      console.log('CCK_TEST_READY:' + port);
+      const shutdown = async () => {
+        await flushPersistence();
+        await new Promise((r) => srv.close(() => r()));
+        await closePersistence();
+        process.exit(0);
+      };
+      process.on('SIGTERM', shutdown);
+      process.on('SIGINT', shutdown);
+    } catch (error) {
+      console.error('CCK_TEST_START_ERROR', error);
+      process.exitCode = 1;
+    }
   `;
 
   const child: ChildProcess = spawn(
@@ -71,6 +80,8 @@ async function spawnPostgresBackedCckInstance(opts: {
         CCK_EMBEDDED_PGLITE_DIR: opts.pgliteDir,
         CCK_DATA_FILE: path.join(os.tmpdir(), `cck_unused_${Date.now()}.json`),
         WHOP_WEBHOOK_SECRET: opts.whopWebhookSecret,
+        CCK_WEBHOOK_SECRET: opts.whopWebhookSecret,
+        CCK_HMAC_SECRET: 'cck_test_hmac_postgres_restart_2026',
         WHOP_SANDBOX: 'true',
         CCK_SIGNING_SECRET: opts.cckSigningSecret,
       },
@@ -83,7 +94,7 @@ async function spawnPostgresBackedCckInstance(opts: {
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error(`Timed out waiting for CCK PostgreSQL child server. Logs:\n${logs}`));
-    }, 30000);
+    }, 60000);
 
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString('utf8');
@@ -97,9 +108,9 @@ async function spawnPostgresBackedCckInstance(opts: {
     child.stderr?.on('data', (chunk) => {
       logs += chunk.toString('utf8');
     });
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       clearTimeout(timer);
-      reject(new Error(`Child server exited early with code ${code}. Logs:\n${logs}`));
+      reject(new Error(`Child server exited early with code ${code} (signal ${signal}). Logs:\n${logs}`));
     });
   });
 
@@ -198,6 +209,114 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     assert.ok(redacted.includes('***REDACTED***'));
   });
 
+  test('1a. Required PostgreSQL TLS and certificate verification cannot be disabled by the DSN', () => {
+    for (const dsn of [
+      'postgresql://cck:synthetic@db.local/cck?sslmode=disable',
+      'postgresql://cck:synthetic@db.local/cck?ssl=false',
+    ]) {
+      assert.throws(
+        () => buildPgPoolConfig(dsn, { sslRequired: true }),
+        /POSTGRES_TLS_REQUIRED/
+      );
+    }
+
+    assert.throws(
+      () =>
+        buildPgPoolConfig('postgresql://cck:synthetic@db.local/cck?sslmode=no-verify', {
+          sslRequired: true,
+        }),
+      /POSTGRES_TLS_VERIFICATION_REQUIRED/
+    );
+    assert.throws(
+      () =>
+        buildPgPoolConfig('postgresql://cck:synthetic@db.local/cck', {
+          sslRequired: true,
+          sslRejectUnauthorized: false,
+        }),
+      /POSTGRES_TLS_VERIFICATION_REQUIRED/
+    );
+
+    const localPlaintext = buildPgPoolConfig(
+      'postgresql://cck:synthetic@localhost/cck?sslmode=disable',
+      { sslRequired: false }
+    );
+    assert.equal(localPlaintext.ssl, false);
+
+    assert.throws(
+      () =>
+        resolveStorageConfiguration({
+          NODE_ENV: 'production',
+          CCK_STORAGE_MODE: 'postgres',
+          SUPABASE_DB_URL: 'postgresql://cck:synthetic@db.local/cck',
+          SUPABASE_DB_SSL_REJECT_UNAUTHORIZED: 'false',
+        }),
+      /cannot disable TLS certificate verification/
+    );
+  });
+
+  test('1b. Production startup rejects missing or placeholder CCK secrets without echoing values', async () => {
+    const startupCheck = `
+      process.env.CCK_NO_AUTOSTART = '1';
+      const { startServer } = await import('./server.ts');
+      try {
+        await startServer(0);
+        process.exitCode = 2;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith('PRODUCTION_SECRET_CONFIG:')) {
+          console.log(message);
+        } else {
+          console.error('UNEXPECTED_STARTUP_ERROR');
+          process.exitCode = 3;
+        }
+      }
+    `;
+    const validSigning = 'synthetic-signing-secret-for-production-test-0001';
+    const validHmac = 'synthetic-hmac-secret-for-production-test-0002';
+    const cases = [
+      {
+        secrets: { signing: '', hmac: '', webhook: '' },
+        expected: ['CCK_SIGNING_SECRET', 'CCK_HMAC_SECRET', 'CCK_WEBHOOK_SECRET'],
+      },
+      {
+        secrets: { signing: validSigning, hmac: validHmac, webhook: '' },
+        expected: ['CCK_WEBHOOK_SECRET'],
+      },
+      {
+        secrets: { signing: 'MY_CCK_SIGNING_SECRET', hmac: validHmac, webhook: validSigning },
+        expected: ['CCK_SIGNING_SECRET'],
+      },
+    ];
+
+    for (const { secrets, expected } of cases) {
+      const { stdout, stderr } = await execFileAsync(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', startupCheck],
+        {
+          cwd: process.cwd(),
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            CCK_NO_AUTOSTART: '1',
+            CCK_DISABLE_VITE: '1',
+            CCK_STORAGE_MODE: 'json',
+            CCK_ALLOW_JSON_ROLLBACK: 'true',
+            CCK_DATA_FILE: path.join(os.tmpdir(), `cck-production-secret-${Date.now()}.json`),
+            CCK_SIGNING_SECRET: secrets.signing,
+            CCK_HMAC_SECRET: secrets.hmac,
+            CCK_WEBHOOK_SECRET: secrets.webhook,
+          },
+          timeout: 15000,
+        }
+      );
+      assert.match(stdout, /PRODUCTION_SECRET_CONFIG/);
+      assert.doesNotMatch(stderr, /UNEXPECTED_STARTUP_ERROR/);
+      for (const name of expected) assert.ok(stdout.includes(name));
+      assert.ok(!stdout.includes(validSigning));
+      assert.ok(!stdout.includes(validHmac));
+    }
+  });
+
   test('2. Schema migrations (001, 002 & 003) are idempotent and detect checksum tampering', async () => {
     const exec = await createPGliteExecutor();
     try {
@@ -219,6 +338,38 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     } finally {
       await exec.close();
     }
+  });
+
+  test('2a. PostgreSQL startup fails closed when the runtime RLS role cannot be activated', async () => {
+    const executorWithoutRuntimeRole: SqlExecutor = {
+      kind: 'pg_pool',
+      isTransactionPooler: false,
+      async query<T = Record<string, unknown>>() {
+        return { rows: [] as T[], rowCount: 0 };
+      },
+      async exec(sql: string) {
+        if (sql.trim() === 'SET LOCAL ROLE cck_app_runtime') {
+          throw new Error('simulated runtime role permission denial');
+        }
+      },
+      async transaction<T>(fn: (tx: SqlClient) => Promise<T>) {
+        const tx: SqlClient = {
+          query: this.query.bind(this),
+          exec: this.exec.bind(this),
+        };
+        return fn(tx);
+      },
+      async ping() {
+        return true;
+      },
+      async close() {},
+    };
+
+    const store = new PostgresStorageStore(executorWithoutRuntimeRole);
+    await assert.rejects(
+      () => store.runMigrations(),
+      /RLS_RUNTIME_ROLE_REQUIRED: PostgreSQL startup is blocked/
+    );
   });
 
   test('3. PostgreSQL Row-Level Security (RLS) isolates tenants and blocks cross-tenant reads & mutations under cck_app_runtime', async () => {
@@ -842,6 +993,8 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
 
   test('6. Two concurrent server/store instances sharing one PostgreSQL engine synchronize projects, facts, and API keys immediately', async () => {
     const sharedExec: SqlExecutor = await createPGliteExecutor();
+    const previousDataFile = process.env.CCK_DATA_FILE;
+    process.env.CCK_DATA_FILE = path.join(makeTempDir('cck-multi-server-'), 'state.json');
     process.env.CCK_NO_AUTOSTART = '1';
     process.env.CCK_DISABLE_VITE = '1';
     const { startServer, flushPersistence, closePersistence, getPostgresStore } = await import('../../server.ts');
@@ -969,6 +1122,11 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     } finally {
       await new Promise<void>((r) => srv1.close(() => r()));
       await closePersistence();
+      if (previousDataFile === undefined) {
+        delete process.env.CCK_DATA_FILE;
+      } else {
+        process.env.CCK_DATA_FILE = previousDataFile;
+      }
     }
   });
 
@@ -1071,11 +1229,14 @@ describe('CCK Canonical Supabase PostgreSQL Storage Migration Suite', () => {
     assert.equal(cfgWithCa.keepAlive, true);
     assert.ok((cfgWithCa.connectionTimeoutMillis || 0) >= 15_000);
 
-    const cfgNoVerify = buildPgPoolConfig(
-      'postgresql://postgres.proj:secret_pass@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=no-verify',
-      { sslRequired: true }
+    assert.throws(
+      () =>
+        buildPgPoolConfig(
+          'postgresql://postgres.proj:secret_pass@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=no-verify',
+          { sslRequired: true }
+        ),
+      /POSTGRES_TLS_VERIFICATION_REQUIRED/
     );
-    assert.deepEqual(cfgNoVerify.ssl, { rejectUnauthorized: false });
 
     // Transient timeout on attempt 1 recovers cleanly on attempt 2
     let attempts = 0;

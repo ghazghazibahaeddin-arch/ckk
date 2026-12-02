@@ -105,6 +105,12 @@ export function resolveStorageConfiguration(
       env.SUPABASE_DB_SSL === 'true' ||
       isProductionRuntime);
 
+  if (isProductionRuntime && hasDbUrl && !sslRejectUnauthorized) {
+    throw new Error(
+      'FAIL_CLOSED_STORAGE_CONFIG: Production PostgreSQL connections cannot disable TLS certificate verification.'
+    );
+  }
+
   if (requestedMode === 'postgres') {
     if (isHttpApiUrl) {
       throw new Error(
@@ -226,11 +232,13 @@ function wrapPoolClient(client: PoolClient): SqlClient {
 export function sanitizePgConnectionStringForPool(connectionString: string): {
   sanitizedUrl: string;
   urlSslMode: string | null;
+  urlSslDisabled: boolean;
   urlLibpqCompat: boolean;
 } {
   try {
     const parsed = new URL(connectionString);
     const urlSslMode = parsed.searchParams.get('sslmode');
+    const urlSsl = parsed.searchParams.get('ssl')?.toLowerCase();
     const urlLibpqCompat = parsed.searchParams.get('uselibpqcompat') === 'true';
     for (const param of ['sslmode', 'ssl', 'uselibpqcompat', 'sslcert', 'sslkey', 'sslrootcert']) {
       parsed.searchParams.delete(param);
@@ -238,10 +246,11 @@ export function sanitizePgConnectionStringForPool(connectionString: string): {
     return {
       sanitizedUrl: parsed.toString(),
       urlSslMode: urlSslMode ? urlSslMode.toLowerCase() : null,
+      urlSslDisabled: urlSsl === 'false' || urlSsl === '0',
       urlLibpqCompat,
     };
   } catch {
-    return { sanitizedUrl: connectionString, urlSslMode: null, urlLibpqCompat: false };
+    return { sanitizedUrl: connectionString, urlSslMode: null, urlSslDisabled: false, urlLibpqCompat: false };
   }
 }
 
@@ -255,7 +264,8 @@ export function buildPgPoolConfig(
     connectionTimeoutMillis?: number;
   } = {}
 ): PoolConfig {
-  const { sanitizedUrl, urlSslMode, urlLibpqCompat } = sanitizePgConnectionStringForPool(connectionString);
+  const { sanitizedUrl, urlSslMode, urlSslDisabled, urlLibpqCompat } =
+    sanitizePgConnectionStringForPool(connectionString);
   const poolConfig: PoolConfig = {
     connectionString: sanitizedUrl,
     max: options.maxConnections ?? Number(process.env.SUPABASE_DB_POOL_MAX || 10),
@@ -268,10 +278,22 @@ export function buildPgPoolConfig(
     statement_timeout: 30_000,
   };
 
-  const sslDisabledByUrl = urlSslMode === 'disable';
+  const sslDisabledByUrl = urlSslMode === 'disable' || urlSslDisabled;
   const sslNoVerifyByUrl =
     urlSslMode === 'no-verify' || (urlLibpqCompat && urlSslMode === 'require');
-  const effectiveSslRequired = sslDisabledByUrl ? false : (options.sslRequired ?? true);
+  const effectiveSslRequired = options.sslRequired ?? true;
+
+  if (effectiveSslRequired && sslDisabledByUrl) {
+    throw new Error('POSTGRES_TLS_REQUIRED: Connection string cannot disable TLS when sslRequired is true.');
+  }
+  if (
+    effectiveSslRequired &&
+    (sslNoVerifyByUrl || options.sslRejectUnauthorized === false)
+  ) {
+    throw new Error(
+      'POSTGRES_TLS_VERIFICATION_REQUIRED: Certificate verification cannot be disabled when sslRequired is true.'
+    );
+  }
 
   if (effectiveSslRequired) {
     if (options.caCert) {
@@ -392,7 +414,7 @@ export async function diagnosePostgresConnectivityError(
   const code = (baseErr as { code?: string }).code || '';
   if (code === 'SELF_SIGNED_CERT_IN_CHAIN' || /self-signed certificate in certificate chain/i.test(msg)) {
     return new Error(
-      `POSTGRES_SSL_CA_REQUIRED (${redactedDsn}): Remote PostgreSQL uses a private/Supabase Root CA not in Node's default trust store. Set SUPABASE_DB_CA_CERT (PEM from Supabase Database Settings) or append ?uselibpqcompat=true&sslmode=require (or set SUPABASE_DB_SSL_REJECT_UNAUTHORIZED=false).`,
+      `POSTGRES_SSL_CA_REQUIRED (${redactedDsn}): Remote PostgreSQL uses a private/Supabase Root CA not in Node's default trust store. Set SUPABASE_DB_CA_CERT to the PEM certificate from Supabase Database Settings.`,
       { cause: baseErr }
     );
   }

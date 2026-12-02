@@ -284,6 +284,7 @@ describe('CCK Red Team Security & Penetration Verification Suite', () => {
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.ok(res.headers.get('content-security-policy'));
+    assert.match(res.headers.get('content-security-policy') || '', /worker-src 'self' blob:/);
     assert.ok(res.headers.get('strict-transport-security'));
   });
 });

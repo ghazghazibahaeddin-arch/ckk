@@ -388,12 +388,12 @@ export const PolicyStudioCiView: React.FC<Props> = ({
               Prevent releasing any agent build when an active Kill Switch, unresolved critical incident, or unverified skill integrity check exists.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
             {agents.length > 0 && (
               <select
                 value={selectedAgentId}
                 onChange={(e) => setSelectedAgentId(e.target.value)}
-                className={`px-3 py-2 rounded-xl border text-xs font-mono ${inputCls}`}
+                className={`px-3 py-2 rounded-xl border text-xs font-mono w-full sm:w-auto ${inputCls}`}
               >
                 {agents.map((a) => (
                   <option key={a.agent_id} value={a.agent_id}>
@@ -405,7 +405,7 @@ export const PolicyStudioCiView: React.FC<Props> = ({
             <button
               onClick={handleRunCiGate}
               disabled={runningCi}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap w-full sm:w-auto"
             >
               <Play className="w-3.5 h-3.5" />
               <span>{runningCi ? 'Running Check...' : 'Run CI Gate Check'}</span>

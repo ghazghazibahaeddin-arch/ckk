@@ -452,6 +452,21 @@ export default function App() {
     password: '',
     displayName: '',
   });
+  const [profileEmail, setProfileEmail] = useState('');
+  const [profileDisplayName, setProfileDisplayName] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [passwordChange, setPasswordChange] = useState({
+    currentPassword: '',
+    newPassword: '',
+  });
+  const [passwordChanging, setPasswordChanging] = useState(false);
+  const [tenantMembers, setTenantMembers] = useState<Array<{
+    user_id: string;
+    username: string;
+    display_name: string;
+    role: string;
+    is_current_user: boolean;
+  }>>([]);
 
   // Projects State
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -1100,16 +1115,16 @@ export default function App() {
         }
       }
 
-      // Restore password / sandbox session strictly via HttpOnly cookie (/api/v1/auth/me)
+      // Restore password / sandbox session via an HttpOnly cookie without an anonymous 401.
       try {
-        const meRes = await fetch('/api/v1/auth/me', {
+        const meRes = await fetch('/api/v1/auth/session', {
           credentials: 'include',
           headers: { 'X-Requested-With': 'CCK-Console' },
         });
         if (meRes.ok) {
           const meData = await meRes.json();
           const srvUser = meData.user || {};
-          if (srvUser.user_id && srvUser.tenant_id) {
+          if (meData.authenticated && srvUser.user_id && srvUser.tenant_id) {
             const restoredUser = {
               userId: String(srvUser.user_id),
               username: String(srvUser.username || srvUser.user_id),
@@ -2074,6 +2089,111 @@ export default function App() {
     }
   };
 
+  const handleLoadAccountProfile = async () => {
+    if (!isAuthenticated) return;
+    try {
+      const res = await authFetch('/api/v1/account/profile');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to load account profile');
+      setProfileDisplayName(String(data.user?.display_name || currentUser.displayName || ''));
+      setProfileEmail(String(data.user?.email || ''));
+      if (currentUser.role === 'supervisor' || currentUser.role === 'admin') {
+        const membersRes = await authFetch('/api/v1/auth/members');
+        const membersData = await membersRes.json().catch(() => ({}));
+        if (membersRes.ok && Array.isArray(membersData.members)) {
+          setTenantMembers(membersData.members);
+        }
+      }
+    } catch (err: any) {
+      showNotification(err?.message || 'Failed to load account profile', 'error');
+    }
+  };
+
+  useEffect(() => {
+    if (showAuthModal && isAuthenticated) {
+      void handleLoadAccountProfile();
+    }
+  }, [showAuthModal, isAuthenticated]);
+
+  const handleSaveAccountProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileSaving(true);
+    try {
+      const res = await authFetch('/api/v1/account/profile', {
+        method: 'PUT',
+        body: JSON.stringify({
+          display_name: profileDisplayName,
+          email: profileEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to update account profile');
+      setCurrentUser((prev) => ({
+        ...prev,
+        displayName: String(data.user?.display_name || prev.displayName),
+        username: String(data.user?.username || prev.username),
+      }));
+      showNotification('Account profile updated.', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Failed to update account profile', 'error');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const handleUpdateMemberRole = async (userId: string, role: string) => {
+    try {
+      const res = await authFetch(`/api/v1/auth/members/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to update member');
+      await handleLoadAccountProfile();
+      showNotification('Member role updated.', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Failed to update member', 'error');
+    }
+  };
+
+  const handleRemoveMember = async (userId: string) => {
+    if (!window.confirm('Remove this member from the organization? Their sessions will be revoked.')) return;
+    try {
+      const res = await authFetch(`/api/v1/auth/members/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to remove member');
+      await handleLoadAccountProfile();
+      showNotification('Member removed and sessions revoked.', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Failed to remove member', 'error');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordChanging(true);
+    try {
+      const res = await authFetch('/api/v1/account/password/change', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: passwordChange.currentPassword,
+          new_password: passwordChange.newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to change password');
+      setPasswordChange({ currentPassword: '', newPassword: '' });
+      await handleSignOutUser();
+      showNotification('Password changed. All sessions were revoked; sign in again.', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Failed to change password', 'error');
+    } finally {
+      setPasswordChanging(false);
+    }
+  };
+
   const handleSendTestWebhook = async () => {
     setWebhookSending(true);
     try {
@@ -2696,7 +2816,7 @@ export default function App() {
               DEVELOPER CONSOLE
             </div>
 
-            <nav className="space-y-1 flex-1">
+            <nav className="space-y-1 flex-1 min-h-0 overflow-y-auto">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
@@ -4425,11 +4545,11 @@ if (verdict.decision === 'ALLOW') {
                     <label className="block text-[11px] font-mono text-slate-400 mb-1">
                       Your Ingestion Endpoint URL:
                     </label>
-                    <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex items-center justify-between border border-slate-800">
-                      <code>{typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id={encodeURIComponent(activeProjectId)}</code>
+                    <div className="p-2.5 rounded-xl bg-slate-950 font-mono text-cyan-300 flex flex-col sm:flex-row sm:items-center gap-2 border border-slate-800">
+                      <code className="min-w-0 flex-1 break-all">{typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id={encodeURIComponent(activeProjectId)}</code>
                       <button
                         onClick={() => copyText(`${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/webhooks/ingest?project_id=${encodeURIComponent(activeProjectId)}`, 'url-webhook')}
-                        className="p-1 rounded text-slate-400 hover:text-white"
+                        className="p-1 rounded text-slate-400 hover:text-white self-end sm:self-auto shrink-0"
                       >
                         {copiedId === 'url-webhook' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                       </button>
@@ -6356,6 +6476,106 @@ await withCCKGuard(
                     </div>
                   </div>
                 </div>
+
+                <form onSubmit={handleSaveAccountProfile} className="space-y-2">
+                  <label className={`block font-medium ${textMuted}`}>Display name</label>
+                  <input
+                    value={profileDisplayName}
+                    onChange={(e) => setProfileDisplayName(e.target.value)}
+                    maxLength={80}
+                    aria-label="Display name"
+                    className={`w-full px-3 py-2 rounded-lg border font-sans ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                  />
+                  <label className={`block font-medium ${textMuted}`}>Email</label>
+                  <input
+                    type="email"
+                    value={profileEmail}
+                    onChange={(e) => setProfileEmail(e.target.value)}
+                    maxLength={254}
+                    aria-label="Email"
+                    className={`w-full px-3 py-2 rounded-lg border font-mono ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={profileSaving}
+                    className="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold"
+                  >
+                    {profileSaving ? 'Saving...' : 'Save Profile'}
+                  </button>
+                </form>
+
+                {currentUser.authProvider === 'password' && (
+                  <form onSubmit={handleChangePassword} className={`space-y-2 pt-3 border-t ${borderSubtle}`}>
+                    <label className={`block font-medium ${textMuted}`}>Current password</label>
+                    <input
+                      type="password"
+                      value={passwordChange.currentPassword}
+                      onChange={(e) => setPasswordChange((prev) => ({ ...prev, currentPassword: e.target.value }))}
+                      minLength={1}
+                      className={`w-full px-3 py-2 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                    />
+                    <label className={`block font-medium ${textMuted}`}>New password (12+ characters)</label>
+                    <input
+                      type="password"
+                      value={passwordChange.newPassword}
+                      onChange={(e) => setPasswordChange((prev) => ({ ...prev, newPassword: e.target.value }))}
+                      minLength={12}
+                      className={`w-full px-3 py-2 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'}`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={passwordChanging}
+                      className="w-full py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 hover:bg-amber-950/50 text-amber-200 font-bold disabled:opacity-50"
+                    >
+                      {passwordChanging ? 'Changing...' : 'Change Password'}
+                    </button>
+                  </form>
+                )}
+
+                {(currentUser.role === 'supervisor' || currentUser.role === 'admin') && (
+                  <div className={`space-y-2 pt-3 border-t ${borderSubtle}`}>
+                    <div className="font-bold text-slate-300">Organization members</div>
+                    {tenantMembers.length === 0 ? (
+                      <div className={textMuted}>No tenant members loaded.</div>
+                    ) : (
+                      tenantMembers.map((member) => (
+                        <div key={member.user_id} className={`p-2 rounded-lg border flex flex-col gap-2 ${isDark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-white'}`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{member.display_name}</div>
+                              <div className={`text-[10px] font-mono truncate ${textMuted}`}>{member.username}</div>
+                            </div>
+                            {member.is_current_user && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300">YOU</span>
+                            )}
+                          </div>
+                          {!member.is_current_user && (
+                            <div className="flex gap-2">
+                              <select
+                                aria-label={`Role for ${member.display_name}`}
+                                value={member.role}
+                                onChange={(e) => void handleUpdateMemberRole(member.user_id, e.target.value)}
+                                className={`flex-1 px-2 py-1 rounded border text-xs ${isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-300 text-slate-900'}`}
+                              >
+                                <option value="supervisor">Supervisor</option>
+                                <option value="operator">Operator</option>
+                                <option value="developer">Developer</option>
+                                <option value="viewer">Viewer</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveMember(member.user_id)}
+                                className="px-2 py-1 rounded border border-rose-500/40 text-rose-300 text-xs"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
 
                 {currentUser.authProvider === 'sandbox' && (
                   <button

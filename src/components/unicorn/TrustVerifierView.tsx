@@ -243,21 +243,21 @@ export const TrustVerifierView: React.FC<Props> = ({
             <div className="text-xs text-slate-400 py-8 text-center">Register an agent to view its live Trust Passport and verification badge.</div>
           ) : (
             <div className="space-y-4">
-              <div className={`p-4 rounded-xl border flex items-center justify-between gap-4 ${subCls}`}>
+              <div className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${subCls}`}>
                 <div>
                   <div className="text-xs text-slate-400">{passport.agent_name} · {passport.framework}</div>
                   <div className="text-2xl font-extrabold font-mono tabular-nums mt-1">
                     Grade {passport.grade}{' '}
                     <span className="text-sm font-normal text-slate-400">({passport.trust_score}/100)</span>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 mt-1">
+                  <div className="text-[11px] font-mono text-slate-500 mt-1 break-all">
                     Passport Hash: {passport.passport_hash}
                   </div>
                 </div>
                 <img
                   src={`${liveOrigin}/api/v1/agents/${encodeURIComponent(passport.agent_id)}/badge.svg`}
                   alt={`CCK Trust Badge ${passport.grade}`}
-                  className="h-8 shrink-0"
+                  className="h-8 max-w-full shrink-0"
                 />
               </div>
 

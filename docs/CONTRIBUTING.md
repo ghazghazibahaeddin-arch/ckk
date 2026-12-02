@@ -29,6 +29,12 @@ Thank you for your interest in contributing to CCK! We welcome contributions to 
    ruff check src/ tests/
    ```
 
+5. Run the real-browser navigation check:
+   ```bash
+   npm run test:browser
+   ```
+   It starts a local server with temporary synthetic JSON state and blocks all non-loopback browser requests.
+
 ---
 
 ## 2. Core Architectural Invariants

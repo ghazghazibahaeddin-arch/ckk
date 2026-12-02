@@ -210,7 +210,6 @@ export class PostgresStorageStore {
   private writeChain: Promise<void> = Promise.resolve();
   private localRevision = 0;
   private knownKeys: SnapshotKeySets = emptyKeySets();
-  private canUseRuntimeRole = false;
 
   constructor(executor: SqlExecutor, migrationsDir = path.resolve(process.cwd(), 'migrations')) {
     this.executor = executor;
@@ -267,14 +266,15 @@ export class PostgresStorageStore {
       });
     }
 
-    // Probe whether current connection permits SET LOCAL ROLE cck_app_runtime inside a transaction
     try {
       await this.executor.transaction(async (tx) => {
         await tx.exec('SET LOCAL ROLE cck_app_runtime');
       });
-      this.canUseRuntimeRole = true;
-    } catch {
-      this.canUseRuntimeRole = false;
+    } catch (error) {
+      throw new Error(
+        'RLS_RUNTIME_ROLE_REQUIRED: PostgreSQL startup is blocked because cck_app_runtime cannot be activated.',
+        { cause: error }
+      );
     }
 
     return this.getAppliedMigrations();
@@ -303,9 +303,7 @@ export class PostgresStorageStore {
       throw new Error('TENANT_CONTEXT_REQUIRED: Cannot open tenant RLS transaction without tenantId.');
     }
     return this.executor.transaction(async (tx) => {
-      if (this.canUseRuntimeRole) {
-        await tx.exec('SET LOCAL ROLE cck_app_runtime');
-      }
+      await tx.exec('SET LOCAL ROLE cck_app_runtime');
       await tx.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
       return fn(tx);
     });
@@ -319,9 +317,7 @@ export class PostgresStorageStore {
     fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     return this.executor.transaction(async (tx) => {
-      if (this.canUseRuntimeRole) {
-        await tx.exec('SET LOCAL ROLE cck_app_runtime');
-      }
+      await tx.exec('SET LOCAL ROLE cck_app_runtime');
       await tx.query(`SELECT set_config($1, 'on', true)`, [`app.${contextFlag}`]);
       return fn(tx);
     });

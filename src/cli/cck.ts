@@ -141,9 +141,14 @@ async function main() {
         });
         if (res.ok) {
           report.uploaded_to_cloud = true;
+        } else {
+          const body = await res.text().catch(() => '');
+          console.error(`Failed to upload sanitized scan report: HTTP ${res.status}${body ? ` - ${body.slice(0, 200)}` : ''}`);
+          process.exit(1);
         }
       } catch {
-        // Upload failure never aborts local scan results
+        console.error('Failed to upload sanitized scan report: CCK server is unreachable.');
+        process.exit(1);
       }
     }
 

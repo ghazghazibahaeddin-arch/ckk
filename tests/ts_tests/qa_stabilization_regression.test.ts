@@ -43,6 +43,16 @@ describe('QA Stabilization Regression Tests', () => {
     assert.notEqual(meData.user.display_name, username);
   });
 
+  test('1a. Anonymous session restoration is a success-shaped status while private auth/me stays protected', async () => {
+    const sessionRes = await fetch(`${BASE_URL}/api/v1/auth/session`);
+    assert.equal(sessionRes.status, 200);
+    assert.equal(sessionRes.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await sessionRes.json(), { authenticated: false });
+
+    const meRes = await fetch(`${BASE_URL}/api/v1/auth/me`);
+    assert.equal(meRes.status, 401);
+  });
+
   test('2. Missing-param fail-closed guard scopes receipt and audit log to authenticated tenant', async () => {
     const res = await fetch(`${BASE_URL}/api/v1/gate/evaluate`, {
       method: 'POST',
@@ -178,5 +188,158 @@ describe('QA Stabilization Regression Tests', () => {
     });
     assert.match(stdout, /Files Scanned:/i);
     assert.match(stdout, /Coverage Note:/i);
+  });
+
+  test('6. Account profile and password change are tenant-scoped and revoke sessions', async () => {
+    const rand = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const username = `account_${rand}`.toLowerCase();
+    const currentPassword = `CurrentPass!${rand}`;
+    const newPassword = `RotatedPass!${rand}secure`;
+
+    const registerRes = await fetch(`${BASE_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username,
+        password: currentPassword,
+        display_name: 'Account Before Update',
+        email: `${username}@example.com`,
+      }),
+    });
+    assert.equal(registerRes.status, 201);
+    const registered = await registerRes.json();
+    const headers = { Authorization: `Bearer ${registered.token}` };
+
+    const profileRes = await fetch(`${BASE_URL}/api/v1/account/profile`, {
+      headers,
+    });
+    assert.equal(profileRes.status, 200);
+    assert.equal((await profileRes.json()).user.tenant_id, registered.user.tenant_id);
+
+    const updateRes = await fetch(`${BASE_URL}/api/v1/account/profile`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        display_name: 'Account After Update',
+        email: `${username}@example.com`,
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    assert.equal((await updateRes.json()).user.display_name, 'Account After Update');
+
+    const wrongPasswordRes = await fetch(`${BASE_URL}/api/v1/account/password/change`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_password: 'definitely-wrong',
+        new_password: newPassword,
+      }),
+    });
+    assert.equal(wrongPasswordRes.status, 401);
+
+    const changeRes = await fetch(`${BASE_URL}/api/v1/account/password/change`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    });
+    assert.equal(changeRes.status, 200);
+    assert.equal((await changeRes.json()).sessions_revoked, true);
+
+    const oldLoginRes = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password: currentPassword }),
+    });
+    assert.equal(oldLoginRes.status, 401);
+
+    const newLoginRes = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password: newPassword }),
+    });
+    assert.equal(newLoginRes.status, 200);
+  });
+
+  test('7. Organization member list, role update, and removal are tenant-scoped', async () => {
+    const rand = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const supervisorName = `org_supervisor_${rand}`.toLowerCase();
+    const memberName = `org_member_${rand}`.toLowerCase();
+
+    const supervisorRes = await fetch(`${BASE_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: supervisorName,
+        password: `OrgSupervisor!${rand}`,
+        display_name: 'Organization Supervisor',
+      }),
+    });
+    assert.equal(supervisorRes.status, 201);
+    const supervisor = await supervisorRes.json();
+    const supervisorHeaders = {
+      Authorization: `Bearer ${supervisor.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const memberRes = await fetch(`${BASE_URL}/api/v1/auth/members`, {
+      method: 'POST',
+      headers: supervisorHeaders,
+      body: JSON.stringify({
+        username: memberName,
+        password: `OrgMember!${rand}`,
+        display_name: 'Organization Member',
+        role: 'operator',
+      }),
+    });
+    assert.equal(memberRes.status, 201);
+    const member = await memberRes.json();
+    assert.equal(member.user.role, 'operator');
+
+    const listRes = await fetch(`${BASE_URL}/api/v1/auth/members`, {
+      headers: { Authorization: `Bearer ${supervisor.token}` },
+    });
+    assert.equal(listRes.status, 200);
+    const list = await listRes.json();
+    assert.ok(list.members.some((m: any) => m.user_id === member.user.user_id));
+
+    const patchRes = await fetch(`${BASE_URL}/api/v1/auth/members/${encodeURIComponent(member.user.user_id)}`, {
+      method: 'PATCH',
+      headers: supervisorHeaders,
+      body: JSON.stringify({ role: 'viewer' }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal((await patchRes.json()).member.role, 'viewer');
+
+    const selfPatchRes = await fetch(`${BASE_URL}/api/v1/auth/members/${encodeURIComponent(supervisor.user.user_id)}`, {
+      method: 'PATCH',
+      headers: supervisorHeaders,
+      body: JSON.stringify({ role: 'viewer' }),
+    });
+    assert.equal(selfPatchRes.status, 400);
+
+    const deleteRes = await fetch(`${BASE_URL}/api/v1/auth/members/${encodeURIComponent(member.user.user_id)}`, {
+      method: 'DELETE',
+      headers: supervisorHeaders,
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.equal((await deleteRes.json()).status, 'member_removed');
+  });
+
+  test('8. CLI scan upload failure returns a real process failure', async () => {
+    await assert.rejects(
+      () => execFileAsync(
+        'npm',
+        ['run', '--silent', 'cck', '--', 'scan', '.', '--format', 'summary', '--upload', '--base-url', 'http://127.0.0.1:59999'],
+        { cwd: process.cwd(), maxBuffer: 1024 * 1024 * 4 }
+      ),
+      (error: any) => {
+        assert.equal(error.code, 1);
+        assert.match(String(error.stderr), /Failed to upload sanitized scan report/i);
+        return true;
+      }
+    );
   });
 });
